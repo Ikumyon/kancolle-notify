@@ -1,0 +1,1625 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>艦これ 終了予定通知 - リデザインモック</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --canvas: #111d23;
+      --surface: #192930;
+      --surface-2: #15232a;
+      --quiet: #21363f;
+      --ink: #eaf4f6;
+      --muted: #98b2bd;
+      --line: #2f4650;
+      --accent: #93e2d2;
+      --accent-ink: #102e2b;
+      --active: #b2d4ff;
+      --active-bg: #203c55;
+      --ready: #a1e9c9;
+      --ready-bg: #1d443b;
+      --warning: #ffd3a5;
+      --warning-bg: #492e1f;
+      --repair: #9be5ff;
+      --repair-bg: #183b4d;
+      --build: #d7c2ff;
+      --build-bg: #32274d;
+      --radius: 12px;
+      --radius-sm: 8px;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--canvas);
+      color: var(--ink);
+      font: 12.5px/1.35 system-ui, "Yu Gothic UI", "Meiryo", sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    button {
+      font: inherit;
+      font-size: 12px;
+      color: var(--ink);
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-sm);
+      padding: 3px 9px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, opacity 0.15s ease;
+    }
+
+    button:hover {
+      background: var(--quiet);
+    }
+
+    button:focus-visible {
+      outline: 2px solid var(--active);
+      outline-offset: 2px;
+    }
+
+    .tabular {
+      font-variant-numeric: tabular-nums;
+    }
+
+    .app {
+      max-width: 1240px;
+      margin: 0 auto;
+      padding: 8px 14px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    /* Header */
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding-bottom: 6px;
+      border-bottom: 1px solid var(--line);
+    }
+
+    .topbar-left {
+      display: flex;
+      align-items: baseline;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+
+    .topbar h1 {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .observe-status {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 12px;
+      color: var(--muted);
+      flex-wrap: wrap;
+    }
+
+    .sync-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      color: var(--muted);
+    }
+
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .topbar-divider {
+      width: 1px;
+      height: 18px;
+      background: var(--line);
+    }
+
+    .topbar-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .live-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--ready);
+      box-shadow: 0 0 0 3px rgba(161, 233, 201, 0.18);
+      flex-shrink: 0;
+    }
+
+    .segmented {
+      display: inline-flex;
+      background: var(--surface-2);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 2px;
+      gap: 2px;
+    }
+
+    .segmented button {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      padding: 3px 10px;
+      border-radius: 7px;
+      font-size: 11.5px;
+      font-weight: 600;
+    }
+
+    .segmented button:hover {
+      color: var(--ink);
+      background: rgba(255, 255, 255, 0.04);
+    }
+
+    .segmented button[aria-pressed="true"] {
+      background: var(--accent);
+      color: var(--accent-ink);
+    }
+
+    /* ハイブリッド配置: 1140px以上は3カラム [timers | fleets | docks] */
+    .workspace {
+      display: grid;
+      grid-template-columns: 218px minmax(0, 1fr) 234px;
+      grid-template-areas: "timers fleets docks";
+      gap: 10px;
+      align-items: stretch;
+    }
+
+    .pane-timers {
+      grid-area: timers;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .pane-fleets {
+      grid-area: fleets;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .pane-docks {
+      grid-area: docks;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      overflow: hidden;
+    }
+
+    .card-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 10px;
+      background: var(--surface-2);
+      border-bottom: 1px solid var(--line);
+      gap: 8px;
+    }
+
+    .card-title {
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+    }
+
+    .card-subtitle {
+      font-size: 11px;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+
+    /* Active Timers (直近4件・進捗バー無し) */
+    .timer-list {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 1fr;
+      grid-template-rows: repeat(4, 1fr);
+      gap: 5px;
+      padding: 6px;
+    }
+
+    .timer-item {
+      background: var(--surface-2);
+      border: 1px solid rgba(47, 70, 80, 0.65);
+      border-left: 3px solid var(--line);
+      border-radius: 7px;
+      padding: 5px 8px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 2px;
+      cursor: pointer;
+      min-width: 0;
+      transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .timer-item.timer-fatigue { border-left-color: var(--warning); }
+    .timer-item.timer-anchorage { border-left-color: var(--ready); }
+    .timer-item.timer-build { border-left-color: var(--build); }
+    .timer-item.timer-expedition { border-left-color: var(--active); }
+
+    .timer-item:hover,
+    .timer-item.is-linked {
+      border-color: var(--accent);
+      background: rgba(147, 226, 210, 0.08);
+      box-shadow: 0 0 0 1px rgba(147, 226, 210, 0.25);
+    }
+
+    .timer-row-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .timer-label-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .kind-badge {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 1px 6px;
+      border-radius: 5px;
+      flex-shrink: 0;
+      letter-spacing: 0.02em;
+    }
+
+    .kind-fatigue {
+      color: var(--warning);
+      background: var(--warning-bg);
+    }
+
+    .kind-anchorage {
+      color: var(--ready);
+      background: var(--ready-bg);
+    }
+
+    .kind-expedition {
+      color: var(--active);
+      background: var(--active-bg);
+    }
+
+    .kind-repair {
+      color: var(--repair);
+      background: var(--repair-bg);
+    }
+
+    .kind-build {
+      color: var(--build);
+      background: var(--build-bg);
+    }
+
+    .timer-target-name {
+      font-weight: 650;
+      font-size: 12px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .timer-clock {
+      font-size: 13.5px;
+      font-weight: 750;
+      letter-spacing: 0.01em;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .clock-fatigue { color: var(--warning); }
+    .clock-anchorage { color: var(--ready); }
+    .clock-expedition { color: var(--active); }
+    .clock-repair { color: var(--repair); }
+    .clock-build { color: var(--build); }
+
+    .timer-sub {
+      font-size: 11px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* Docks (1スロット＝1行・二重表示廃止) */
+    .dock-body {
+      flex: 1;
+      padding: 7px 9px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .dock-group {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .dock-group + .dock-group {
+      padding-top: 7px;
+      border-top: 1px solid var(--line);
+    }
+
+    .dock-row-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 0 2px;
+    }
+
+    .dock-title-wrap {
+      font-weight: 700;
+      font-size: 12px;
+      color: var(--ink);
+    }
+
+    .dock-count {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 1px 7px;
+      border-radius: 999px;
+      background: var(--quiet);
+      color: var(--ink);
+    }
+
+    .dock-list {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .dock-row {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 20px auto minmax(0, 1fr) auto;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 7px;
+      border-radius: 6px;
+      background: var(--surface-2);
+      border: 1px solid rgba(47, 70, 80, 0.65);
+      font-size: 11.5px;
+      transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .dock-row[data-link-source] {
+      cursor: pointer;
+    }
+
+    .dock-row[data-link-source]:hover,
+    .dock-row.is-linked {
+      border-color: var(--accent);
+      background: rgba(147, 226, 210, 0.08);
+      box-shadow: 0 0 0 1px rgba(147, 226, 210, 0.28);
+    }
+
+    .dock-row.is-locked {
+      opacity: 0.48;
+      border-style: dashed;
+      background: transparent;
+    }
+
+    .dock-slot {
+      font-size: 11.5px;
+      font-weight: 700;
+      color: var(--muted);
+    }
+
+    .dock-state {
+      font-size: 10.5px;
+      font-weight: 700;
+      padding: 0 5px;
+      border-radius: 5px;
+      white-space: nowrap;
+    }
+
+    .dock-state-repair {
+      color: var(--repair);
+      background: var(--repair-bg);
+    }
+
+    .dock-state-build {
+      color: var(--build);
+      background: var(--build-bg);
+    }
+
+    .dock-state-locked {
+      color: var(--muted);
+      background: var(--quiet);
+    }
+
+    .dock-ship {
+      font-weight: 600;
+      color: var(--ink);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .dock-row.is-locked .dock-ship {
+      color: var(--muted);
+      font-weight: 500;
+    }
+
+    .dock-time {
+      font-size: 12px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+
+    .dock-row.is-locked .dock-time {
+      color: var(--muted);
+      font-weight: 500;
+    }
+
+    /* Fleet Cards */
+    .fleet-card {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-left: 3px solid var(--line);
+      border-radius: 10px;
+      padding: 6px 10px 7px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
+    }
+
+    .fleet-card.fleet-anchorage {
+      border-left-color: var(--ready);
+    }
+
+    .fleet-card.fleet-expedition {
+      border-left-color: var(--active);
+      background: #16252c;
+    }
+
+    .fleet-card.fleet-standby {
+      border-left-color: var(--line);
+    }
+
+    .fleet-card.fleet-fatigue {
+      border-left-color: var(--warning);
+    }
+
+    .fleet-card:hover,
+    .fleet-card.is-linked {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 1px rgba(147, 226, 210, 0.25);
+    }
+
+    .fleet-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .fleet-head-left {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .fleet-name {
+      font-size: 13px;
+      font-weight: 750;
+      letter-spacing: -0.01em;
+    }
+
+    .status-badge {
+      font-size: 10.5px;
+      font-weight: 700;
+      padding: 1px 6px;
+      border-radius: 999px;
+    }
+
+    .status-anchorage {
+      color: var(--ready);
+      background: var(--ready-bg);
+    }
+
+    .status-expedition {
+      color: var(--active);
+      background: var(--active-bg);
+    }
+
+    .status-standby {
+      color: var(--muted);
+      background: var(--quiet);
+      border: 1px solid var(--line);
+    }
+
+    .status-fatigue {
+      color: var(--warning);
+      background: var(--warning-bg);
+    }
+
+    .ship-count {
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+
+    .fleet-mission {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+
+    .fleet-mission-clock {
+      color: var(--active);
+      font-weight: 700;
+    }
+
+    .fleet-meta-clock-anchorage {
+      color: var(--ready);
+      font-weight: 700;
+    }
+
+    .fleet-meta-clock-fatigue {
+      color: var(--warning);
+      font-weight: 700;
+    }
+
+    .fleet-head-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .cond-readout {
+      font-size: 12px;
+      font-weight: 650;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .cond-readout .label {
+      color: var(--muted);
+      font-weight: 500;
+    }
+
+    .cond-recovering {
+      color: var(--warning);
+    }
+
+    .cond-targets {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .cond-targets-label {
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+
+    .cond-segment {
+      display: inline-flex;
+      align-items: center;
+      background: var(--surface-2);
+      border: 1px solid var(--line);
+      border-radius: 7px;
+      padding: 1px;
+      gap: 1px;
+    }
+
+    .cond-pill {
+      border: none;
+      background: transparent;
+      border-radius: 5px;
+      padding: 1px 6px;
+      min-width: 25px;
+      justify-content: center;
+      font-size: 11px;
+      font-weight: 650;
+      color: var(--muted);
+    }
+
+    .cond-pill:hover {
+      color: var(--ink);
+      background: rgba(255, 255, 255, 0.05);
+    }
+
+    .cond-pill[aria-pressed="true"] {
+      background: var(--accent);
+      color: var(--accent-ink);
+    }
+
+    /* Ship 3x2 Grid (7隻時は4x2へ自動切替) */
+    .ship-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 4px;
+    }
+
+    .ship-grid:has(.ship-cell:nth-child(7)) {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+
+    .ship-grid:has(.ship-cell:nth-child(7)) .ship-cell {
+      padding: 4px 6px 3px;
+    }
+
+    .ship-cell {
+      background: var(--surface-2);
+      border: 1px solid rgba(47, 70, 80, 0.7);
+      border-radius: 6px;
+      padding: 4px 7px 3px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .ship-cell.is-healing {
+      border-color: rgba(161, 233, 201, 0.45);
+      background: rgba(29, 68, 59, 0.25);
+    }
+
+    .ship-cell-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .ship-name {
+      font-size: 12px;
+      line-height: 1.25;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      min-width: 0;
+      color: var(--ink);
+    }
+
+    .ship-cell:not(.is-healing) .ship-name {
+      color: #d6e4e8;
+    }
+
+    .ship-metrics {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      flex-shrink: 0;
+    }
+
+    .ship-cond {
+      font-size: 10.5px;
+      font-weight: 700;
+      line-height: 1.2;
+      padding: 0 4px;
+      border-radius: 4px;
+      min-width: 22px;
+      text-align: center;
+    }
+
+    .ship-cond.cond-sparkle {
+      color: #ffe27a;
+      background: rgba(255, 226, 122, 0.14);
+    }
+
+    .ship-cond.cond-normal {
+      color: var(--muted);
+      background: rgba(255, 255, 255, 0.05);
+      font-weight: 600;
+    }
+
+    .ship-cond.cond-tired {
+      color: var(--warning);
+      background: var(--warning-bg);
+    }
+
+    .ship-cond.cond-exhausted {
+      color: #ff9e9e;
+      background: rgba(255, 107, 107, 0.18);
+    }
+
+    .ship-hp {
+      font-size: 11.5px;
+      line-height: 1.25;
+      white-space: nowrap;
+      flex-shrink: 0;
+      color: var(--muted);
+    }
+
+    .ship-cell.is-healing .ship-hp {
+      color: var(--ink);
+    }
+
+    .hp-heal-target {
+      color: var(--ready);
+      font-weight: 700;
+    }
+
+    .hp-bar {
+      position: relative;
+      height: 2px;
+      width: 100%;
+      background: rgba(255, 255, 255, 0.08);
+      border-radius: 999px;
+      overflow: hidden;
+    }
+
+    .hp-bar-proj {
+      position: absolute;
+      inset: 0 auto 0 0;
+      background: rgba(161, 233, 201, 0.35);
+      border-radius: 999px;
+    }
+
+    .hp-bar-now {
+      position: absolute;
+      inset: 0 auto 0 0;
+      background: var(--accent);
+      border-radius: 999px;
+      opacity: 0.72;
+    }
+
+    .ship-cell.is-healing .hp-bar-now {
+      background: var(--warning);
+      opacity: 0.95;
+    }
+
+    .btn-primary-soft {
+      border-color: rgba(147, 226, 210, 0.45);
+      color: var(--accent);
+    }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      right: 18px;
+      bottom: 18px;
+      background: var(--surface);
+      border: 1px solid var(--accent);
+      color: var(--ink);
+      padding: 9px 14px;
+      border-radius: 10px;
+      font-size: 12.5px;
+      box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
+      opacity: 0;
+      transform: translateY(8px);
+      pointer-events: none;
+      transition: opacity 0.18s ease, transform 0.18s ease;
+      z-index: 50;
+    }
+
+    .toast.is-visible {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    /* 1139px以下: 案B (上段アクティブ横4枚 + 下段 [艦隊 | ドック]) */
+    @media (max-width: 1139px) {
+      .workspace {
+        grid-template-columns: minmax(0, 1fr) 234px;
+        grid-template-areas:
+          "timers timers"
+          "fleets docks";
+      }
+      .timer-list {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        grid-template-rows: auto;
+      }
+    }
+
+    @media (max-width: 859px) {
+      .workspace {
+        grid-template-columns: 1fr;
+        grid-template-areas:
+          "timers"
+          "fleets"
+          "docks";
+      }
+      .timer-list {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .dock-row {
+        flex: 0 0 auto;
+      }
+      .ship-grid,
+      .ship-grid:has(.ship-cell:nth-child(7)) {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    @media (max-width: 540px) {
+      .timer-list {
+        grid-template-columns: 1fr;
+      }
+      .ship-grid,
+      .ship-grid:has(.ship-cell:nth-child(7)) {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <!-- ヘッダー -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <h1>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color: var(--accent);" aria-hidden="true">
+            <circle cx="12" cy="5" r="3"></circle>
+            <line x1="12" y1="22" x2="12" y2="8"></line>
+            <path d="M5 12H2a10 10 0 0 0 20 0h-3"></path>
+          </svg>
+          艦これ 終了予定通知
+        </h1>
+        <div class="observe-status tabular">
+          <span class="live-dot" aria-hidden="true"></span>
+          <span>観測中 12/02 12:43:34</span>
+          <span aria-hidden="true">・</span>
+          <span class="sync-badge">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color: var(--ready);" aria-hidden="true">
+              <polyline points="20 6 9 17 4 12"></polyline>
+            </svg>
+            送信済 12:43:34
+          </span>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <div class="segmented" role="group" aria-label="時刻表示モード">
+          <button type="button" data-mode="remaining" aria-pressed="true">残り時間</button>
+          <button type="button" data-mode="endtime" aria-pressed="false">終了時刻</button>
+        </div>
+
+        <span class="topbar-divider" aria-hidden="true"></span>
+
+        <div class="topbar-actions">
+          <button type="button" class="btn-primary-soft" data-toast="「観測・送信」を実行しました（モック）">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="22" y1="2" x2="11" y2="13"></line>
+              <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
+            </svg>
+            観測・送信
+          </button>
+          <button type="button" data-toast="「手動予約」モーダルを開きます（モック）">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect>
+              <line x1="16" y1="2" x2="16" y2="6"></line>
+              <line x1="8" y1="2" x2="8" y2="6"></line>
+              <line x1="3" y1="10" x2="21" y2="10"></line>
+            </svg>
+            手動予約
+          </button>
+          <button type="button" data-toast="「設定」画面を開きます（モック）">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3"></circle>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+            </svg>
+            設定
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- メイン (ハイブリッド: 1280px以上 3カラム / 未満 上段4枚+下段2カラム) -->
+    <main class="workspace">
+      <!-- ACTIVE TIMERS -->
+      <section class="pane-timers card" aria-label="稼働中タイマー">
+        <div class="card-header">
+          <span class="card-title">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="10"></circle>
+              <polyline points="12 6 12 12 16 14"></polyline>
+            </svg>
+            ACTIVE TIMERS
+          </span>
+          <span class="card-subtitle tabular">直近4件 / 全11件</span>
+        </div>
+
+        <div class="timer-list">
+          <div class="timer-item timer-fatigue" data-target="fleet-4" data-remain="113">
+            <div class="timer-row-top">
+              <div class="timer-label-group">
+                <span class="kind-badge kind-fatigue">疲労</span>
+                <span class="timer-target-name">第4艦隊</span>
+              </div>
+              <span class="timer-clock clock-fatigue tabular" data-clock>0:01:53</span>
+            </div>
+            <div class="timer-sub">自然回復 46 → 49</div>
+          </div>
+
+          <div class="timer-item timer-fatigue" data-target="fleet-1" data-remain="473">
+            <div class="timer-row-top">
+              <div class="timer-label-group">
+                <span class="kind-badge kind-fatigue">疲労</span>
+                <span class="timer-target-name">第1艦隊</span>
+              </div>
+              <span class="timer-clock clock-fatigue tabular" data-clock>0:07:53</span>
+            </div>
+            <div class="timer-sub">自然回復 43 → 49</div>
+          </div>
+
+          <div class="timer-item timer-anchorage" data-target="fleet-1" data-remain="1133">
+            <div class="timer-row-top">
+              <div class="timer-label-group">
+                <span class="kind-badge kind-anchorage">泊地</span>
+                <span class="timer-target-name">第1艦隊</span>
+              </div>
+              <span class="timer-clock clock-anchorage tabular" data-clock>0:18:53</span>
+            </div>
+            <div class="timer-sub tabular" data-anchorage-full data-full-remain="11273">次回回復（全回復 3:07:53）</div>
+          </div>
+
+          <div class="timer-item timer-build" data-target="dock-kdock-1" data-remain="1320">
+            <div class="timer-row-top">
+              <div class="timer-label-group">
+                <span class="kind-badge kind-build">建造</span>
+                <span class="timer-target-name">#1 陽炎</span>
+              </div>
+              <span class="timer-clock clock-build tabular" data-clock>0:22:00</span>
+            </div>
+            <div class="timer-sub">建造ドック #1</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 艦隊ステータス一覧 -->
+      <section class="pane-fleets" aria-label="艦隊ステータス一覧">
+        <!-- 第1艦隊 -->
+        <article class="fleet-card fleet-anchorage" id="fleet-1" data-link-source="fleet-1">
+          <header class="fleet-head">
+            <div class="fleet-head-left">
+              <span class="fleet-name">第1艦隊</span>
+              <span class="status-badge status-anchorage">泊地修理</span>
+              <span class="status-badge status-fatigue">疲労回復</span>
+              <span class="fleet-mission">次回回復 <span class="fleet-meta-clock-anchorage tabular" data-inline-clock data-remain="1133">0:18:53</span></span>
+              <span class="fleet-mission">自然回復 <span class="fleet-meta-clock-fatigue tabular" data-inline-clock data-remain="473">0:07:53</span></span>
+              <span class="ship-count tabular">(6隻)</span>
+            </div>
+            <div class="fleet-head-right">
+              <div class="cond-readout tabular">
+                <span class="label">cond</span>
+                <span class="cond-recovering">43 → 49</span>
+              </div>
+              <div class="cond-targets" role="group" aria-label="第1艦隊 疲労目標">
+                <span class="cond-targets-label">目標</span>
+                <span class="cond-segment">
+                  <button type="button" class="cond-pill tabular" aria-pressed="false">40</button>
+                  <button type="button" class="cond-pill tabular" aria-pressed="true">49</button>
+                  <button type="button" class="cond-pill tabular" aria-pressed="false">50</button>
+                  <button type="button" class="cond-pill tabular" aria-pressed="false">54</button>
+                </span>
+              </div>
+            </div>
+          </header>
+
+          <div class="ship-grid">
+            <div class="ship-cell">
+              <div class="ship-cell-top">
+                <span class="ship-name">明石改</span>
+                <span class="ship-metrics">
+                  <span class="ship-cond cond-normal tabular" title="cond 49">49</span>
+                  <span class="ship-hp tabular">45/45</span>
+                </span>
+              </div>
+              <div class="hp-bar"><div class="hp-bar-now" style="width: 100%;"></div></div>
+            </div>
+
+            <div class="ship-cell is-healing">
+              <div class="ship-cell-top">
+                <span class="ship-name">島風改</span>
+                <span class="ship-metrics">
+                  <span class="ship-cond cond-tired tabular" title="cond 43">43</span>
+                  <span class="ship-hp tabular">31→<span class="hp-heal-target">33</span>/36</span>
+                </span>
+              </div>
+              <div class="hp-bar">
+                <div class="hp-bar-proj" style="width: 91.7%;"></div>
+                <div class="hp-bar-now" style="width: 86.1%;"></div>
+              </div>
+            </div>
+
+            <div class="ship-cell is-healing">
+              <div class="ship-cell-top">
+                <span class="ship-name">Libeccio改</span>
+                <span class="ship-metrics">
+                  <span class="ship-cond cond-tired tabular" title="cond 45">45</span>
+                  <span class="ship-hp tabular">27→<span class="hp-heal-target">29</span>/29</span>
+                </span>
+              </div>
+              <div class="hp-bar">
+                <div class="hp-bar-proj" style="width: 100%;"></div>
+                <div class="hp-bar-now" style="width: 93.1%;"></div>
+              </div>
+            </div>
+
+            <div class="ship-cell is-healing">
+              <div class="ship-cell-top">
+                <span class="ship-name">Z3 zwei</span>
+                <span class="ship-metrics">
+                  <span class="ship-cond cond-normal tabular" title="cond 49">49</span>
+                  <span class="ship-hp tabular">27→<span class="hp-heal-target">29</span>/35</span>
+                </span>
+              </div>
+              <div class="hp-bar">
+                <div class="hp-bar-proj" style="width: 82.9%;"></div>
+                <div class="hp-bar-now" style="width: 77.1%;"></div>
+              </div>
+            </div>
+
+            <div class="ship-cell is-healing">
+              <div class="ship-cell-top">
+                <span class="ship-name">Wasp改</span>
+                <span class="ship-metrics">
+                  <span class="ship-cond cond-sparkle tabular" title="cond 52">52</span>
+                  <span class="ship-hp tabular">56→<span class="hp-heal-target">57</span>/69</span>
+                </span>
+              </div>
+              <div class="hp-bar">
+                <div class="hp-bar-proj" style="width: 82.6%;"></div>
+                <div class="hp-bar-now" style="width: 81.2%;"></div>
+              </div>
+            </div>
+
+            <div class="ship-cell">
+              <div class="ship-cell-top">
+                <span class="ship-name">Ark Royal改</span>
+                <span class="ship-metrics">
+                  <span class="ship-cond cond-normal tabular" title="cond 49">49</span>
+                  <span class="ship-hp tabular">71/71</span>
+                </span>
+              </div>
+              <div class="hp-bar"><div class="hp-bar-now" style="width: 100%;"></div></div>
+            </div>
+          </div>
+        </article>
+
+        <!-- 第2艦隊 -->
+        <article class="fleet-card fleet-expedition" id="fleet-2" data-link-source="fleet-2">
+          <header class="fleet-head">
+            <div class="fleet-head-left">
+              <span class="fleet-name">第2艦隊</span>
+              <span class="status-badge status-expedition">遠征中</span>
+              <span class="fleet-mission">海上護衛任務 <span class="fleet-mission-clock tabular" data-inline-clock data-remain="1813">0:30:13</span></span>
+              <span class="ship-count tabular">(6隻)</span>
+            </div>
+            <div class="fleet-head-right">
+              <div class="cond-readout tabular">
+                <span class="label">cond</span>
+                <span>49</span>
+              </div>
+              <div class="cond-targets" role="group" aria-label="第2艦隊 疲労目標">
+                <span class="cond-targets-label">目標</span>
+                <span class="cond-segment">
+                  <button type="button" class="cond-pill tabular" aria-pressed="false">40</button>
+                  <button type="button" class="cond-pill tabular" aria-pressed="true">49</button>
+                  <button type="button" class="cond-pill tabular" aria-pressed="false">50</button>
+                  <button type="button" class="cond-pill tabular" aria-pressed="false">54</button>
+                </span>
+              </div>
+            </div>
+          </header>
+
+          <div class="ship-grid">
+            <div class="ship-cell">
+              <div class="ship-cell-top">
+                <span class="ship-name">長良改</span>
+                <span class="ship-metrics">
+                  <span class="ship-cond cond-sparkle tabular" title="cond 85">85</span>
+                  <span class="ship-hp tabular">43/43</span>
+                </span>
+              </div>
+              <div class="hp-bar"><div class="hp-bar-now" style="width: 100%;"></div></div>
+            </div>
+            <div class="ship-cell">
+              <div class="ship-cell-top">
+                <span class="ship-name">朝風改</span>
+                <span class="ship-metrics">
+                  <span class="ship-cond cond-sparkle tabular" title="cond 72">72</span>
+                  <span class="ship-hp tabular">23/23</span>
+                </span>
+              </div>
+              <div class="hp-bar"><div class="hp-bar-now" style="width: 100%;"></div></div>
+            </div>
+            <div class="ship-cell">
+              <div class="ship-cell-top">
+                <span class="ship-name">松風改</span>
+                <span class="ship-metrics">
+                  <span class="ship-cond cond-sparkle tabular" title="cond 68">68</span>
+                  <span class="ship-hp tabular">23/23</span>
+                </span>
+              </div>
+              <div class="hp-bar"><div class="hp-bar-now" style="width: 100%;"></div></div>
+            </div>
+            <div class="ship-cell">
+              <div class="ship-cell-top">
+                <span class="ship-name">長月改</span>
+                <span class="ship-metrics">
+                  <span class="ship-cond cond-normal tabular" title="cond 49">49</span>
+                  <span class="ship-hp tabular">24/24</span>
+                </span>
+              </div>
+              <div class="hp-bar"><div class="hp-bar-now" style="width: 100%;"></div></div>
+            </div>
+            <div class="ship-cell">
+              <div class="ship-cell-top">
+                <span class="ship-name">梅改</span>
+                <span class="ship-metrics">
+                  <span class="ship-cond cond-sparkle tabular" title="cond 55">55</span>
+                  <span class="ship-hp tabular">27/27</span>
+                </span>
+              </div>
+              <div class="hp-bar"><div class="hp-bar-now" style="width: 100%;"></div></div>
+            </div>
+            <div class="ship-cell">
+              <div class="ship-cell-top">
+                <span class="ship-name">夕暮改</span>
+                <span class="ship-metrics">
+                  <span class="ship-cond cond-sparkle tabular" title="cond 51">51</span>
+                  <span class="ship-hp tabular">30/30</span>
+                </span>
+              </div>
+              <div class="hp-bar"><div class="hp-bar-now" style="width: 100%;"></div></div>
+            </div>
+          </div>
+        </article>
+
+        <!-- 第3艦隊 -->
+        <article class="fleet-card fleet-standby" id="fleet-3" data-link-source="fleet-3">
+          <header class="fleet-head">
+            <div class="fleet-head-left">
+              <span class="fleet-name">第3艦隊</span>
+              <span class="status-badge status-standby">待機</span>
+              <span class="fleet-mission">出撃可</span>
+              <span class="ship-count tabular">(7隻)</span>
+            </div>
+            <div class="fleet-head-right">
+              <div class="cond-readout tabular">
+                <span class="label">cond</span>
+                <span>49</span>
+              </div>
+              <div class="cond-targets" role="group" aria-label="第3艦隊 疲労目標">
+                <span class="cond-targets-label">目標</span>
+                <span class="cond-segment">
+                  <button type="button" class="cond-pill tabular" aria-pressed="false">40</button>
+                  <button type="button" class="cond-pill tabular" aria-pressed="true">49</button>
+                  <button type="button" class="cond-pill tabular" aria-pressed="false">50</button>
+                  <button type="button" class="cond-pill tabular" aria-pressed="false">54</button>
+                </span>
+              </div>
+            </div>
+          </header>
+
+          <div class="ship-grid">
+            <div class="ship-cell">
+              <div class="ship-cell-top">
+                <span class="ship-name">龍田改二</span>
+                <span class="ship-metrics">
+                  <span class="ship-cond cond-sparkle tabular" title="cond 82">82</span>
+                  <span class="ship-hp tabular">42/42</span>
+                </span>
+              </div>
+              <div class="hp-bar"><div class="hp-bar-now" style="width: 100%;"></div></div>
+            </div>
+            <div class="ship-cell">
+              <div class="ship-cell-top">
+                <span class="ship-name">旗風改</span>
+                <span class="ship-metrics">
+                  <span class="ship-cond cond-sparkle tabular" title="cond 61">61</span>
+                  <span class="ship-hp tabular">23/23</span>
+                </span>
+              </div>
+              <div class="hp-bar"><div class="hp-bar-now" style="width: 100%;"></div></div>
+            </div>
+            <div class="ship-cell">
+              <div class="ship-cell-top">
+                <span class="ship-name">弥生改</span>
+                <span class="ship-metrics">
+                  <span class="ship-cond cond-sparkle tabular" title="cond 54">54</span>
+                  <span class="ship-hp tabular">24/24</span>
+                </span>
+              </div>
+              <div class="hp-bar"><div class="hp-bar-now" style="width: 100%;"></div></div>
+            </div>
+            <div class="ship-cell">
+              <div class="ship-cell-top">
+                <span class="ship-name">卯月改</span>
+                <span class="ship-metrics">
+                  <span class="ship-cond cond-normal tabular" title="cond 49">49</span>
+                  <span class="ship-hp tabular">24/24</span>
+                </span>
+              </div>
+              <div class="hp-bar"><div class="hp-bar-now" style="width: 100%;"></div></div>
+            </div>
+            <div class="ship-cell">
+              <div class="ship-cell-top">
+                <span class="ship-name">文月改二</span>
+                <span class="ship-metrics">
+                  <span class="ship-cond cond-sparkle tabular" title="cond 58">58</span>
+                  <span class="ship-hp tabular">27/27</span>
+                </span>
+              </div>
+              <div class="hp-bar"><div class="hp-bar-now" style="width: 100%;"></div></div>
+            </div>
+            <div class="ship-cell">
+              <div class="ship-cell-top">
+                <span class="ship-name">神風改</span>
+                <span class="ship-metrics">
+                  <span class="ship-cond cond-normal tabular" title="cond 49">49</span>
+                  <span class="ship-hp tabular">23/23</span>
+                </span>
+              </div>
+              <div class="hp-bar"><div class="hp-bar-now" style="width: 100%;"></div></div>
+            </div>
+            <div class="ship-cell">
+              <div class="ship-cell-top">
+                <span class="ship-name">Fletcher改</span>
+                <span class="ship-metrics">
+                  <span class="ship-cond cond-sparkle tabular" title="cond 76">76</span>
+                  <span class="ship-hp tabular">35/35</span>
+                </span>
+              </div>
+              <div class="hp-bar"><div class="hp-bar-now" style="width: 100%;"></div></div>
+            </div>
+          </div>
+        </article>
+
+        <!-- 第4艦隊 -->
+        <article class="fleet-card fleet-fatigue" id="fleet-4" data-link-source="fleet-4">
+          <header class="fleet-head">
+            <div class="fleet-head-left">
+              <span class="fleet-name">第4艦隊</span>
+              <span class="status-badge status-fatigue">疲労回復</span>
+              <span class="fleet-mission">自然回復 <span class="fleet-meta-clock-fatigue tabular" data-inline-clock data-remain="113">0:01:53</span></span>
+              <span class="ship-count tabular">(6隻)</span>
+            </div>
+            <div class="fleet-head-right">
+              <div class="cond-readout tabular">
+                <span class="label">cond</span>
+                <span class="cond-recovering">46 → 49</span>
+              </div>
+              <div class="cond-targets" role="group" aria-label="第4艦隊 疲労目標">
+                <span class="cond-targets-label">目標</span>
+                <span class="cond-segment">
+                  <button type="button" class="cond-pill tabular" aria-pressed="false">40</button>
+                  <button type="button" class="cond-pill tabular" aria-pressed="true">49</button>
+                  <button type="button" class="cond-pill tabular" aria-pressed="false">50</button>
+                  <button type="button" class="cond-pill tabular" aria-pressed="false">54</button>
+                </span>
+              </div>
+            </div>
+          </header>
+
+          <div class="ship-grid">
+            <div class="ship-cell">
+              <div class="ship-cell-top">
+                <span class="ship-name">川内改二</span>
+                <span class="ship-metrics">
+                  <span class="ship-cond cond-sparkle tabular" title="cond 53">53</span>
+                  <span class="ship-hp tabular">49/49</span>
+                </span>
+              </div>
+              <div class="hp-bar"><div class="hp-bar-now" style="width: 100%;"></div></div>
+            </div>
+            <div class="ship-cell">
+              <div class="ship-cell-top">
+                <span class="ship-name">春風改</span>
+                <span class="ship-metrics">
+                  <span class="ship-cond cond-tired tabular" title="cond 46">46</span>
+                  <span class="ship-hp tabular">23/23</span>
+                </span>
+              </div>
+              <div class="hp-bar"><div class="hp-bar-now" style="width: 100%;"></div></div>
+            </div>
+            <div class="ship-cell">
+              <div class="ship-cell-top">
+                <span class="ship-name">樫改</span>
+                <span class="ship-metrics">
+                  <span class="ship-cond cond-tired tabular" title="cond 47">47</span>
+                  <span class="ship-hp tabular">27/27</span>
+                </span>
+              </div>
+              <div class="hp-bar"><div class="hp-bar-now" style="width: 100%;"></div></div>
+            </div>
+            <div class="ship-cell">
+              <div class="ship-cell-top">
+                <span class="ship-name">桃改</span>
+                <span class="ship-metrics">
+                  <span class="ship-cond cond-normal tabular" title="cond 49">49</span>
+                  <span class="ship-hp tabular">26/26</span>
+                </span>
+              </div>
+              <div class="hp-bar"><div class="hp-bar-now" style="width: 100%;"></div></div>
+            </div>
+            <div class="ship-cell">
+              <div class="ship-cell-top">
+                <span class="ship-name">有明改</span>
+                <span class="ship-metrics">
+                  <span class="ship-cond cond-tired tabular" title="cond 46">46</span>
+                  <span class="ship-hp tabular">30/30</span>
+                </span>
+              </div>
+              <div class="hp-bar"><div class="hp-bar-now" style="width: 100%;"></div></div>
+            </div>
+            <div class="ship-cell">
+              <div class="ship-cell-top">
+                <span class="ship-name">皐月改二</span>
+                <span class="ship-metrics">
+                  <span class="ship-cond cond-normal tabular" title="cond 49">49</span>
+                  <span class="ship-hp tabular">29/29</span>
+                </span>
+              </div>
+              <div class="hp-bar"><div class="hp-bar-now" style="width: 100%;"></div></div>
+            </div>
+          </div>
+        </article>
+      </section>
+
+      <!-- DOCKS ドック状況 (1スロット＝1行) -->
+      <aside class="pane-docks card" aria-label="ドック状況">
+        <div class="card-header">
+          <span class="card-title">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"></path>
+            </svg>
+            DOCKS ドック状況
+          </span>
+        </div>
+
+        <div class="dock-body">
+          <!-- 入渠 -->
+          <div class="dock-group">
+            <div class="dock-row-head">
+              <span class="dock-title-wrap">入渠</span>
+              <span class="dock-count tabular">4/4</span>
+            </div>
+            <div class="dock-list">
+              <div class="dock-row" id="dock-ndock-1" data-link-source="dock-ndock-1">
+                <span class="dock-slot tabular">#1</span>
+                <span class="dock-state dock-state-repair">修理中</span>
+                <span class="dock-ship">雪風改二</span>
+                <span class="dock-time clock-repair tabular" data-dock-clock data-remain="2535">0:42:15</span>
+              </div>
+              <div class="dock-row" id="dock-ndock-2" data-link-source="dock-ndock-2">
+                <span class="dock-slot tabular">#2</span>
+                <span class="dock-state dock-state-repair">修理中</span>
+                <span class="dock-ship">Z1 zwei</span>
+                <span class="dock-time clock-repair tabular" data-dock-clock data-remain="5218">1:26:58</span>
+              </div>
+              <div class="dock-row" id="dock-ndock-3" data-link-source="dock-ndock-3">
+                <span class="dock-slot tabular">#3</span>
+                <span class="dock-state dock-state-repair">修理中</span>
+                <span class="dock-ship">大和改二</span>
+                <span class="dock-time clock-repair tabular" data-dock-clock data-remain="15160">4:12:40</span>
+              </div>
+              <div class="dock-row" id="dock-ndock-4" data-link-source="dock-ndock-4">
+                <span class="dock-slot tabular">#4</span>
+                <span class="dock-state dock-state-repair">修理中</span>
+                <span class="dock-ship">赤城改二</span>
+                <span class="dock-time clock-repair tabular" data-dock-clock data-remain="9310">2:35:10</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- 建造 -->
+          <div class="dock-group">
+            <div class="dock-row-head">
+              <span class="dock-title-wrap">建造</span>
+              <span class="dock-count tabular">3/3</span>
+            </div>
+            <div class="dock-list">
+              <div class="dock-row" id="dock-kdock-1" data-link-source="dock-kdock-1">
+                <span class="dock-slot tabular">#1</span>
+                <span class="dock-state dock-state-build">建造中</span>
+                <span class="dock-ship">陽炎</span>
+                <span class="dock-time clock-build tabular" data-dock-clock data-remain="1320">0:22:00</span>
+              </div>
+              <div class="dock-row" id="dock-kdock-2" data-link-source="dock-kdock-2">
+                <span class="dock-slot tabular">#2</span>
+                <span class="dock-state dock-state-build">建造中</span>
+                <span class="dock-ship">長門</span>
+                <span class="dock-time clock-build tabular" data-dock-clock data-remain="13820">3:50:20</span>
+              </div>
+              <div class="dock-row" id="dock-kdock-3" data-link-source="dock-kdock-3">
+                <span class="dock-slot tabular">#3</span>
+                <span class="dock-state dock-state-build">建造中</span>
+                <span class="dock-ship">球磨</span>
+                <span class="dock-time clock-build tabular" data-dock-clock data-remain="4205">1:10:05</span>
+              </div>
+              <div class="dock-row is-locked">
+                <span class="dock-slot tabular">#4</span>
+                <span class="dock-state dock-state-locked">未開放</span>
+                <span class="dock-ship">—</span>
+                <span class="dock-time tabular">—</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <div class="toast" id="mock-toast" role="status" aria-live="polite"></div>
+
+  <script>
+    (function () {
+      // 基準時刻: 12:43:34 (秒換算)
+      const BASE_CLOCK_SECONDS = 12 * 3600 + 43 * 60 + 34;
+      let displayMode = 'remaining'; // 'remaining' | 'endtime'
+      let elapsedSeconds = 0;
+
+      const pad2 = (n) => String(n).padStart(2, '0');
+
+      function formatDuration(sec) {
+        const clamped = Math.max(0, Math.floor(sec));
+        const h = Math.floor(clamped / 3600);
+        const m = Math.floor((clamped % 3600) / 60);
+        const s = clamped % 60;
+        return `${h}:${pad2(m)}:${pad2(s)}`;
+      }
+
+      function formatEndTime(initialRemainSec) {
+        const total = (BASE_CLOCK_SECONDS + initialRemainSec) % 86400;
+        const h = Math.floor(total / 3600);
+        const m = Math.floor((total % 3600) / 60);
+        const s = total % 60;
+        return `${pad2(h)}:${pad2(m)}:${pad2(s)}`;
+      }
+
+      const timerItems = Array.from(document.querySelectorAll('.timer-item'));
+      const dockClocks = Array.from(document.querySelectorAll('[data-dock-clock], [data-inline-clock]'));
+      const anchorageFullEl = document.querySelector('[data-anchorage-full]');
+
+      function renderClocks() {
+        timerItems.forEach((item) => {
+          const initialRemain = Number(item.dataset.remain || 0);
+          const clockEl = item.querySelector('[data-clock]');
+          if (!clockEl) return;
+
+          if (displayMode === 'remaining') {
+            const currentRemain = Math.max(0, initialRemain - elapsedSeconds);
+            clockEl.textContent = formatDuration(currentRemain);
+          } else {
+            clockEl.textContent = formatEndTime(initialRemain);
+          }
+        });
+
+        dockClocks.forEach((el) => {
+          const initialRemain = Number(el.dataset.remain || 0);
+          if (displayMode === 'remaining') {
+            el.textContent = formatDuration(Math.max(0, initialRemain - elapsedSeconds));
+          } else {
+            el.textContent = formatEndTime(initialRemain);
+          }
+        });
+
+        if (anchorageFullEl) {
+          const fullRemain = Number(anchorageFullEl.dataset.fullRemain || 0);
+          if (displayMode === 'remaining') {
+            const cur = Math.max(0, fullRemain - elapsedSeconds);
+            anchorageFullEl.textContent = `次回回復（全回復 ${formatDuration(cur)}）`;
+          } else {
+            anchorageFullEl.textContent = `次回回復（全回復 ${formatEndTime(fullRemain)}）`;
+          }
+        }
+      }
+
+      // 表示モード切替
+      const modeButtons = Array.from(document.querySelectorAll('.segmented button[data-mode]'));
+      modeButtons.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const nextMode = btn.dataset.mode;
+          if (!nextMode || nextMode === displayMode) return;
+          displayMode = nextMode;
+          modeButtons.forEach((b) => b.setAttribute('aria-pressed', String(b === btn)));
+          renderClocks();
+        });
+      });
+
+      // 疲労目標ボタン切替（再クリックで解除）
+      document.querySelectorAll('.cond-targets').forEach((group) => {
+        const pills = Array.from(group.querySelectorAll('.cond-pill'));
+        pills.forEach((pill) => {
+          pill.addEventListener('click', () => {
+            const wasActive = pill.getAttribute('aria-pressed') === 'true';
+            pills.forEach((p) => p.setAttribute('aria-pressed', String(!wasActive && p === pill)));
+          });
+        });
+      });
+
+      // 連動ハイライト
+      function setLinkedHighlight(targetKey, active) {
+        if (!targetKey) return;
+        document.querySelectorAll(`.timer-item[data-target="${targetKey}"]`).forEach((el) => {
+          el.classList.toggle('is-linked', active);
+        });
+        document.querySelectorAll(`[data-link-source="${targetKey}"]`).forEach((el) => {
+          el.classList.toggle('is-linked', active);
+        });
+      }
+
+      timerItems.forEach((item) => {
+        const key = item.dataset.target;
+        item.addEventListener('mouseenter', () => setLinkedHighlight(key, true));
+        item.addEventListener('mouseleave', () => setLinkedHighlight(key, false));
+      });
+
+      document.querySelectorAll('[data-link-source]').forEach((el) => {
+        const key = el.dataset.linkSource;
+        el.addEventListener('mouseenter', () => setLinkedHighlight(key, true));
+        el.addEventListener('mouseleave', () => setLinkedHighlight(key, false));
+      });
+
+      // トースト通知
+      const toastEl = document.getElementById('mock-toast');
+      let toastTimer = null;
+      document.querySelectorAll('[data-toast]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          if (!toastEl) return;
+          toastEl.textContent = btn.dataset.toast || '';
+          toastEl.classList.add('is-visible');
+          clearTimeout(toastTimer);
+          toastTimer = setTimeout(() => {
+            toastEl.classList.remove('is-visible');
+          }, 2200);
+        });
+      });
+
+      // 初回描画 + 1秒カウントダウン
+      renderClocks();
+      setInterval(() => {
+        elapsedSeconds += 1;
+        renderClocks();
+      }, 1000);
+    })();
+  </script>
+</body>
+</html>
