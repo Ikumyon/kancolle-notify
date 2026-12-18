@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 96 96">
+  <title>艦これ 終了予定通知</title>
+  <defs>
+    <linearGradient id="background" x2="100%" y2="100%">
+      <stop stop-color="#3674CF"/>
+      <stop offset="1" stop-color="#2C356F"/>
+    </linearGradient>
+  </defs>
+  <rect width="96" height="96" rx="23" fill="url(#background)"/>
+  <path fill="#F1F6FF" d="M48 16a4 4 0 0 1 4 4v2c9 2 15 9 15 18v8l4 7a4 4 0 0 1-3 6H28a4 4 0 0 1-3-6l4-7v-8c0-9 6-16 15-18v-2a4 4 0 0 1 4-4zm-7 49h14a7 7 0 1 1-14 0z"/>
+  <path d="M18 77c7 0 8-4 15-4s8 4 15 4 8-4 15-4 8 4 15 4" fill="none" stroke="#8BDDFF" stroke-width="4" stroke-linecap="round"/>
+</svg>

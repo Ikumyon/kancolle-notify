@@ -1,6 +1,6 @@
 import { extract } from './core/parser';
 import { targetFor, portSupplyStatus } from './core/recovery';
-import { calculationState, calculate, recompute, timerUpdates } from './core/timers';
+import { calculationState, calculate, recompute, recomputeAnchorage, timerUpdates } from './core/timers';
 import { defaultCalculationSettings, calculationSettings } from './core/calculation-settings';
 import {
   DEFAULT_FDI_SETTINGS,
@@ -79,7 +79,7 @@ export class ObservationBridge {
     { storage: Storage; fetch?: typeof fetch; alarm: Alarm; broadcast?: () => void }) {
     this.storage = storage; this.send = send; this.alarm = alarm; this.broadcast = broadcast;
     this.ready = storage.get(['connection', 'outbound', 'transport', 'calculationSettings', 'fdiSettings',
-      'cachedView', 'cachedGame', 'cachedTimers', 'cachedClock', 'lastSyncedTimers', 'cachedRegistry'])
+      'cachedView', 'cachedGame', 'cachedTimers', 'cachedClock', 'cachedTabId', 'lastSyncedTimers', 'cachedRegistry'])
       .catch((): Record<string, unknown> => ({})).then(s => {
       this.connection = s.connection as Connection | null ?? null;
       this.queue = Array.isArray(s.outbound) ? s.outbound.filter(isValidQueueItem) : [];
@@ -101,7 +101,19 @@ export class ObservationBridge {
         this.view = { ...emptyView(), ...s.cachedView as ObservationView, collector: false, error: '' };
       }
       if (s.cachedGame && typeof s.cachedGame === 'object') {
-        Object.assign(this.game, s.cachedGame);
+        const { akashiAt, ...cachedGame } = s.cachedGame as Partial<Game> & { akashiAt?: unknown };
+        Object.assign(this.game, cachedGame);
+        if (akashiAt !== undefined) {
+          for (const id of Object.keys(this.view.timers)) {
+            if (id.startsWith('akashi:')) delete this.view.timers[id];
+          }
+          this.queue = this.queue.flatMap(item => {
+            const timers = item.timers.filter(timer => timer.kind !== 'akashi');
+            if (timers.length) return [{ ...item, timers }];
+            delete this.view.receipts[item.id];
+            return [];
+          });
+        }
       }
       if (s.cachedTimers && typeof s.cachedTimers === 'object') {
         this.model.timers = { ...s.cachedTimers as CalculationState['timers'] };
@@ -112,6 +124,10 @@ export class ObservationBridge {
       if (s.cachedClock && typeof s.cachedClock === 'object') {
         this.clock = s.cachedClock as Clock;
       }
+      if (typeof s.cachedTabId === 'number' && Number.isInteger(s.cachedTabId) && s.cachedTabId >= 0) {
+        this.fdiTabId = s.cachedTabId;
+      }
+      recomputeAnchorage(this.model, this.clock ? this.clock.serverAt + Math.max(0, Date.now() - this.clock.clientAt) : Date.now());
       if (s.lastSyncedTimers && typeof s.lastSyncedTimers === 'object') {
         this.lastSyncedTimers = { ...s.lastSyncedTimers as Record<string, CentralTimer> };
       }
@@ -133,6 +149,7 @@ export class ObservationBridge {
       cachedTimers: this.model.timers,
       cachedRegistry: this.model.registry,
       cachedClock: this.clock,
+      cachedTabId: this.fdiTabId,
       lastSyncedTimers: this.lastSyncedTimers
     });
   }
@@ -191,17 +208,20 @@ export class ObservationBridge {
   }
   async enqueue(input: Observation, tabId?: number) {
     await this.exclusive(async () => {
-      if (typeof tabId === 'number' && tabId >= 0) this.fdiTabId = tabId;
       const clean = extract(input.api, input.response, input.request);
       if (typeof input.sourceId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(input.sourceId) || !Number.isSafeInteger(input.observedAt)) throw new Error('invalid_observation');
-      if (this.transport.currentSource !== input.sourceId) {
+      const knownTab = typeof tabId === 'number' && tabId >= 0;
+      if (this.transport.currentSource !== input.sourceId && !(knownTab && tabId === this.fdiTabId)) {
         this.view = { ...emptyView(), collector: this.view.collector, hideBuildName: this.view.hideBuildName,
           updates: this.view.updates, receipts: this.view.receipts };
         this.model = calculationState(this.calculationSettings, this.transport.events); this.game = this.model.game; this.clock = null;
       }
+      if (knownTab) this.fdiTabId = tabId;
       this.transport.currentSource = input.sourceId;
       const observation = { ...input, ...clean };
-      calculate(this.model, observation);
+      const observationAt = input.responseDate ?? (this.clock
+        ? this.clock.serverAt + Math.max(0, input.observedAt - this.clock.clientAt) : input.observedAt);
+      calculate(this.model, observation, observationAt);
       const nextScreen = nextFdiScreen(this.fdiScreen, input.api);
       this.fdiScreen = nextScreen.screen;
       if (nextScreen.resetDismissed) this.fdiDismissed = false;
@@ -218,8 +238,10 @@ export class ObservationBridge {
   async localSettings(patch?: Partial<CalculationSettings>) {
     if (patch === undefined) { await this.ready; return structuredClone(this.calculationSettings); }
     await this.exclusive(async () => {
-      this.calculationSettings = calculationSettings(this.calculationSettings, patch); this.model.settings = this.calculationSettings;
-      await this.persist();
+      const next = calculationSettings(this.calculationSettings, patch);
+      await this.storage.set({ calculationSettings: next });
+      this.calculationSettings = next;
+      this.model.settings = next;
       // プリセットの並び替えだけでは予約を変更しない。
       if (Object.hasOwn(patch, 'fatigueTarget') || Object.hasOwn(patch, 'fatigueTargets')) {
         recompute(this.model, Date.now(), true);
@@ -228,7 +250,8 @@ export class ObservationBridge {
         const updates = await timerUpdates(this.model, 'settings', true);
         const affectedUpdates = updates.filter(t => affected.includes(t.slot));
         const diffTimers = affectedUpdates.filter(t => hasTimerChanged(this.lastSyncedTimers[t.id], t));
-        await this.queueTimers(sourceId, 'settings', this.view.observedAt, diffTimers, affectedUpdates);
+        // 予約の保存・送信準備の失敗は、設定保存とは別に送信状態で扱う。
+        await this.queueTimers(sourceId, 'settings', this.view.observedAt, diffTimers, affectedUpdates).catch(() => {});
       } else { this.changed(); }
       if (this.connection) {
         void this.request('/api/settings', { method: 'PATCH', body: JSON.stringify({ calculation: this.calculationSettings }) }).catch(() => {});
@@ -317,9 +340,6 @@ export class ObservationBridge {
         for (const t of status.timers) {
           if (t?.id) this.lastSyncedTimers[t.id] = structuredClone(t);
           if (t.state === 'active' && t.startAt !== null && Number.isSafeInteger(t.startAt)) {
-            if (t.kind === 'akashi' && !this.game.akashiAt[t.slot]) {
-              this.game.akashiAt[t.slot] = t.startAt;
-            }
             if (t.kind === 'fatigue' && !this.game.portSupplyAt[t.slot]) {
               this.game.portSupplyAt[t.slot] = t.startAt;
             }
@@ -340,8 +360,9 @@ export class ObservationBridge {
     if (message.type === 'fdi-settings') {
       if (message.patch !== undefined) {
         await this.exclusive(async () => {
-          this.fdiSettings = normalizeFdiSettings({ ...this.fdiSettings, ...message.patch });
-          await this.persist();
+          const next = normalizeFdiSettings({ ...this.fdiSettings, ...message.patch });
+          await this.storage.set({ fdiSettings: next });
+          this.fdiSettings = next;
           this.changed();
         });
         this.publishFdi();
@@ -405,7 +426,7 @@ export class ObservationBridge {
     return { configured: Boolean(this.connection?.url && this.connection?.token),
       observedAt: this.view.observedAt, now, collector: this.view.collector, error: this.view.error,
       settings: this.calculationSettings, fleets, repair: docks('repair'), build: docks('build'),
-      akashi: [1, 2].map(slot => ({
+      akashi: [1, 2, 3, 4].map(slot => ({
         ...(this.model.timers['akashi:' + slot] || { state: 'pending' as TimerState, endAt: null, detail: { reason: '未観測' } }),
         slot,
       })),

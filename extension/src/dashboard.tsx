@@ -1,24 +1,26 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { fleetSlots } from './contracts';
-import type { DashboardView, DockView, FleetView, PortSupply, Prediction } from './contracts';
+import type { DashboardView, DockView, FleetView, PortSupply, Prediction, Reservation } from './contracts';
 import { defaultCalculationSettings } from './core/calculation-settings';
 import { statusLabels, time } from './core/display';
-import { portSupplyStatus, emptyGame, repairProgress, MIN_REPAIR } from './core/recovery';
+import { portSupplyStatus, emptyGame, repairProgress, anchorageCompletionGroups } from './core/recovery';
 import { call, errorText, mount, useClock, useLiveView } from './ui';
 
 type ClockMode = 'remaining' | 'absolute';
 type Clock = { mode: ClockMode; now: number };
-type TimerKindKey = 'fatigue' | 'anchorage' | 'expedition' | 'repair' | 'build';
-type IconName = 'anchor' | 'clock' | 'wrench' | 'check' | 'send' | 'calendar' | 'gear' | 'warn' | 'x';
+type UpcomingKind = 'fatigue' | 'anchorage' | 'expedition' | 'repair' | 'build' | 'manual';
+type IconName = 'anchor' | 'clock' | 'wrench' | 'check' | 'send' | 'calendar' | 'gear';
+type TargetControl = number | 'reset';
+type TargetError = { control: TargetControl; message: string };
 
-interface ActiveTimerItem {
+interface UpcomingItem {
   id: string;
-  kind: TimerKindKey;
+  kind: UpcomingKind;
   badge: string;
   title: string;
   sub: string;
   endAt: number;
-  targetKey: string;
+  targetKey: string | null;
 }
 
 const unknownTimer: Prediction = { state: 'pending', endAt: null, detail: { reason: '未観測' } };
@@ -63,13 +65,7 @@ function Icon({ name, size = 13 }: { name: IconName; size?: number }) {
   if (name === 'calendar') {
     return <svg {...common}><rect x="3" y="4" width="18" height="18" rx="2" ry="2" /><line x1="16" y1="2" x2="16" y2="6" /><line x1="8" y1="2" x2="8" y2="6" /><line x1="3" y1="10" x2="21" y2="10" /></svg>;
   }
-  if (name === 'gear') {
-    return <svg {...common}><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" /></svg>;
-  }
-  if (name === 'warn') {
-    return <svg {...common}><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" /><line x1="12" y1="9" x2="12" y2="13" /><line x1="12" y1="17" x2="12.01" y2="17" /></svg>;
-  }
-  return <svg {...common}><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>;
+  return <svg {...common}><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" /></svg>;
 }
 
 function formatRemaining(endAt: number, now: number) {
@@ -86,26 +82,24 @@ function formatClock(endAt: number | null | undefined, clock: Clock) {
   return formatRemaining(endAt, clock.now);
 }
 
-function nextAnchorageTick(repair: Prediction, now: number): number | null {
-  const { startAt, firstAt } = repair.detail;
-  if (repair.state !== 'active' || startAt === undefined || firstAt === undefined || repair.endAt == null) return null;
-  const tick = now < firstAt
-    ? firstAt
-    : startAt + Math.max(1, Math.floor((now - startAt) / MIN_REPAIR) + 1) * MIN_REPAIR;
-  return Math.min(tick, repair.endAt);
-}
-
-function ClockValue({ endAt, clock, className }: { endAt: number | null | undefined; clock: Clock; className?: string }) {
+function ClockValue({ endAt, clock, className, label }: {
+  endAt: number | null | undefined;
+  clock: Clock;
+  className?: string;
+  label?: string;
+}) {
   if (typeof endAt !== 'number' || !Number.isFinite(endAt)) {
     return <span className={className}>—</span>;
   }
-  return <time className={className} dateTime={new Date(endAt).toISOString()} title={time(endAt)}>
-    {formatClock(endAt, clock)}
+  const value = formatClock(endAt, clock);
+  return <time className={className} dateTime={new Date(endAt).toISOString()}
+    title={label ? `${label} ${time(endAt)}` : time(endAt)} aria-label={label ? `${label} ${value}` : undefined}>
+    {value}
   </time>;
 }
 
-function collectActiveTimers(data: DashboardView, clock: Clock): ActiveTimerItem[] {
-  const items: ActiveTimerItem[] = [];
+function collectUpcomingItems(data: DashboardView, reservations: Reservation[], now: number): UpcomingItem[] {
+  const items: UpcomingItem[] = [];
   for (const fleet of data.fleets) {
     const missionEnd = fleet.mission?.[2];
     if (fleet.slot >= 2 && (fleet.mission?.[0] ?? 0) > 0 && typeof missionEnd === 'number' && missionEnd > 0) {
@@ -134,16 +128,26 @@ function collectActiveTimers(data: DashboardView, clock: Clock): ActiveTimerItem
     }
   }
   for (const akashi of data.akashi) {
-    const nextEnd = nextAnchorageTick(akashi, clock.now);
-    if (nextEnd !== null && typeof akashi.endAt === 'number') {
+    const { firstAt, ships } = akashi.detail;
+    if (akashi.state !== 'active' || firstAt === undefined || !ships?.length) continue;
+    const fleetNotice = {
+      kind: 'anchorage' as const,
+      badge: '泊地',
+      title: `第${akashi.slot}艦隊`,
+      targetKey: `fleet-${akashi.slot}`,
+    };
+    items.push({
+      ...fleetNotice,
+      id: `anchorage:${akashi.slot}:start`,
+      sub: '初回回復',
+      endAt: firstAt,
+    });
+    for (const [finishAt, group] of anchorageCompletionGroups(ships, firstAt)) {
       items.push({
-        id: `anchorage:${akashi.slot}`,
-        kind: 'anchorage',
-        badge: '泊地',
-        title: `第${akashi.slot}艦隊`,
-        sub: `次回回復（全回復 ${formatClock(akashi.endAt, clock)}）`,
-        endAt: nextEnd,
-        targetKey: `fleet-${akashi.slot}`,
+        ...fleetNotice,
+        id: `anchorage:${akashi.slot}:${finishAt}`,
+        sub: `全回復 · ${group.map(ship => ship.name).join('、')}`,
+        endAt: finishAt,
       });
     }
   }
@@ -173,8 +177,13 @@ function collectActiveTimers(data: DashboardView, clock: Clock): ActiveTimerItem
       });
     }
   }
-  items.sort((a, b) => a.endAt - b.endAt);
-  return items;
+  for (const reservation of reservations) {
+    if (reservation.state === 'active' && reservation.endAt !== null) items.push({
+      id: reservation.id, kind: 'manual', badge: '手動', title: reservation.name,
+      sub: '手動予約', endAt: reservation.endAt, targetKey: null,
+    });
+  }
+  return items.filter(item => item.endAt > now).sort((a, b) => a.endAt - b.endAt);
 }
 
 function condBadgeClass(cond: number) {
@@ -184,29 +193,26 @@ function condBadgeClass(cond: number) {
   return 'cond-exhausted';
 }
 
-function Supply({ supply, close }: { supply: PortSupply; close?: () => void }) {
+function Supply({ supply, disabled, resetError, onReset }: {
+  supply: PortSupply;
+  disabled: boolean;
+  resetError?: string;
+  onReset: () => void;
+}) {
   const checks = [
-    [supply.placed, supply.isKai ? '給糧艦改 1・2番艦' : '給糧艦 1・2番艦'],
-    [supply.supplied, '燃料・弾薬満タン'],
-    [supply.undamaged, '小破未満'],
-    [supply.condOk, 'cond 30以上'],
-    [supply.notAway, '非入渠・非遠征'],
+    [supply.supplied, '燃料・弾薬の補給不足'],
+    [supply.undamaged, '給糧艦が小破以上'],
+    [supply.condOk, '給糧艦のcondが30未満'],
+    [supply.notAway, '給糧艦が入渠または遠征中'],
   ] as const;
-  return <div className="dash-supply">
-    <div className="dash-supply-head">
-      <span className="dash-supply-reason">
-        <Icon name={supply.valid ? 'check' : 'warn'} size={12} />
-        <strong>母港給糧</strong>
-        <span>{supply.reason}</span>
-      </span>
-      {close && <button type="button" className="dash-supply-close" onClick={close} aria-label="給糧確認を閉じる">49に戻す</button>}
-    </div>
-    <ul className="dash-checklist">
-      {checks.map(([ok, label]) => <li key={label} data-ok={ok}>
-        <Icon name={ok ? 'check' : 'x'} size={11} />
-        <span>{label}</span>
-      </li>)}
+  const unmet = supply.placed ? checks.filter(([ok]) => !ok).map(([, label]) => label) : [supply.reason];
+  return <div className="dash-supply" aria-live="polite">
+    <strong>母港給糧</strong>
+    <ul className="dash-checklist" aria-label="未達成項目">
+      {unmet.map(label => <li key={label}>{label}</li>)}
     </ul>
+    <button type="button" className="dash-supply-reset" disabled={disabled}
+      data-error={Boolean(resetError)} title={resetError} onClick={onReset}>49に戻す</button>
   </div>;
 }
 
@@ -219,8 +225,6 @@ function FleetShips({ ships, repair, clock, isObserved }: {
   const repairingShips = repair?.state === 'active' ? repair.detail.ships : undefined;
   const byId = new Map(repairingShips?.map(ship => [ship.id, ship]));
   const startAt = repair?.detail.startAt;
-  const nextTick = startAt === undefined ? null
-    : startAt + Math.max(1, Math.floor((clock.now - startAt) / MIN_REPAIR) + 1) * MIN_REPAIR;
   const placeholderCount = Math.max(0, 6 - ships.length);
   const gridLabel = !ships.length
     ? (isObserved ? '所属艦なし' : '艦隊未観測')
@@ -230,55 +234,49 @@ function FleetShips({ ships, repair, clock, isObserved }: {
     {ships.map(ship => {
       const repairing = byId.get(ship.id);
       const current = repairing && startAt !== undefined ? repairProgress(repairing, startAt, clock.now) : undefined;
-      const next = repairing && startAt !== undefined && nextTick !== null ? repairProgress(repairing, startAt, nextTick) : undefined;
+      const nextAt = current?.nextAt ?? null;
+      const next = repairing && startAt !== undefined && nextAt !== null ? repairProgress(repairing, startAt, nextAt) : undefined;
       const hpNow = current?.hpNow ?? ship.hp;
       const maxHp = ship.maxHp;
-      const increases = current !== undefined && next !== undefined && next.hpNow > current.hpNow;
-      const hasHpBar = typeof hpNow === 'number' && typeof maxHp === 'number' && maxHp > 0;
-      const nowPct = hasHpBar ? Math.max(0, Math.min(100, (hpNow / maxHp) * 100)) : 0;
-      const projPct = hasHpBar && increases && next ? Math.max(nowPct, Math.min(100, (next.hpNow / maxHp) * 100)) : nowPct;
+      const projectedHp = next?.hpNow;
+      const increases = projectedHp !== undefined && hpNow !== undefined && projectedHp > hpNow;
       const hasCond = typeof ship.cond === 'number' && Number.isInteger(ship.cond);
 
       return <div key={ship.id} className={`ship-cell${increases ? ' is-healing' : ''}`}>
-        <div className="ship-cell-top">
-          <span className="ship-name" title={ship.name}>{ship.name}</span>
+        <span className="ship-name" title={ship.name}>{ship.name}</span>
           <span className="ship-metrics">
-            {hasCond && <span className={`ship-cond tabular ${condBadgeClass(ship.cond!)}`} title={`cond ${ship.cond}`}>{ship.cond}</span>}
             <span className="ship-hp tabular">
-              {hpNow ?? '—'}
-              {increases && next && <>→<span className="hp-heal-target">{next.hpNow}</span></>}
+              <span title={current ? 'いま母港に戻った場合のHP見込み' : undefined}>{hpNow ?? '—'}</span>
+              {increases && <>→<span className="hp-heal-target" title="回復見込み">{projectedHp}</span></>}
               /{maxHp ?? '—'}
             </span>
+            {hasCond && <span className={`ship-cond tabular ${condBadgeClass(ship.cond!)}`} title={`cond ${ship.cond}`}>{ship.cond}</span>}
           </span>
+        <div className="ship-recovery-slot">
+          {nextAt !== null && <ClockValue endAt={nextAt} clock={{ ...clock, mode: 'remaining' }}
+            className="ship-recovery-clock tabular" label="次にHPが1以上回復するまで" />}
         </div>
-        {hasHpBar && <div className="hp-bar">
-          {increases && <div className="hp-bar-proj" style={{ width: `${projPct}%` }} />}
-          <div className="hp-bar-now" style={{ width: `${nowPct}%` }} />
-        </div>}
       </div>;
     })}
     {Array.from({ length: placeholderCount }, (_, index) => isObserved
       ? <div key={`empty-${index}`} className="ship-cell is-placeholder is-empty-slot" aria-hidden="true">
-        <div className="ship-cell-top">
-          <span className="ship-name">—</span>
-          <span className="ship-hp tabular">—/—</span>
-        </div>
-        <div className="hp-bar" />
+        <span className="ship-name">—</span>
+        <span className="ship-hp tabular">—/—</span>
       </div>
       : <div key={`skeleton-${index}`} className="ship-cell is-placeholder" aria-hidden="true">
-        <div className="ship-cell-top">
-          <span className="skeleton-bar skeleton-name" />
-          <span className="ship-metrics">
-            <span className="skeleton-bar skeleton-cond" />
-            <span className="skeleton-bar skeleton-hp" />
-          </span>
-        </div>
-        <div className="hp-bar" />
+        <span className="skeleton-bar skeleton-name" />
+        <span className="ship-metrics">
+          <span className="skeleton-bar skeleton-hp" />
+          <span className="skeleton-bar skeleton-cond" />
+        </span>
       </div>)}
   </div>;
 }
 
-function FleetCard({ fleet, repair, clock, presets, ready, busy, linked, fdiEnabled, fdiLocked, fdiManual, onHover, setTarget, onToggleFdiLock }: {
+function FleetCard({
+  fleet, repair, clock, presets, ready, busy, linked, fdiEnabled, fdiLocked, fdiManual,
+  targetError, lockError, onHover, setTarget, onToggleFdiLock,
+}: {
   fleet: FleetView;
   repair?: Prediction;
   clock: Clock;
@@ -289,18 +287,22 @@ function FleetCard({ fleet, repair, clock, presets, ready, busy, linked, fdiEnab
   fdiEnabled: boolean;
   fdiLocked: boolean;
   fdiManual: boolean;
+  targetError?: TargetError;
+  lockError?: string;
   onHover: (key: string | null) => void;
-  setTarget: (slot: number, target: number | null, reset?: boolean) => void;
+  setTarget: (slot: number, target: number | null, control: TargetControl) => void;
   onToggleFdiLock: (slot: number) => void;
 }) {
   const isObserved = Boolean(fleet.name || fleet.mission || fleet.ships.length);
   const isAway = (fleet.mission?.[0] ?? 0) > 0;
-  const anchorageNext = repair ? nextAnchorageTick(repair, clock.now) : null;
-  const isAnchorage = !isAway && anchorageNext !== null;
+  const isAnchorage = !isAway && repair?.detail.anchorageEligible === true;
+  const firstRepairAt = repair?.detail.firstAt;
   const isFatigue = !isAway && fleet.fatigue.state === 'active' && typeof fleet.fatigue.endAt === 'number';
   const stateClass = isAway ? 'fleet-expedition' : isAnchorage ? 'fleet-anchorage' : isFatigue ? 'fleet-fatigue' : 'fleet-standby';
-  const choices = [...new Set([...presets, ...(fleet.target === null ? [] : [fleet.target])])];
-  const showSupply = (fleet.target ?? 0) >= 50 || fleet.portSupply.placed;
+  const targetErrorId = `fleet-${fleet.slot}-target-error`;
+  const lockErrorId = `fleet-${fleet.slot}-lock-error`;
+  const showSupply = fleet.target !== null && fleet.target > 49 &&
+    fleet.minCond !== null && fleet.minCond < fleet.target && !fleet.portSupply.valid;
   const showCustomName = Boolean(fleet.name && fleet.name !== `第${fleet.slot}艦隊`);
   const fatigueLabel = fleet.target != null && fleet.target >= 50 && fleet.portSupply.valid ? '母港給糧' : '自然回復';
   const fleetKey = `fleet-${fleet.slot}`;
@@ -313,11 +315,11 @@ function FleetCard({ fleet, repair, clock, presets, ready, busy, linked, fdiEnab
     <header className="fleet-head">
       <div className="fleet-head-left">
         <span className="fleet-name">第{fleet.slot}艦隊</span>
-        {showCustomName && <span className="fleet-custom-name">{fleet.name}</span>}
+        {showCustomName && <span className="fleet-custom-name" title={fleet.name}>{fleet.name}</span>}
         {!isObserved && <span className="status-badge status-unknown">未観測</span>}
         {isObserved && isAway && <>
           <span className="status-badge status-expedition">遠征中</span>
-          <span className="fleet-mission">
+          <span className="fleet-mission" title={fleet.missionName || '遠征中'}>
             <span>{fleet.missionName || '遠征中'}</span>
             {typeof fleet.mission?.[2] === 'number' && fleet.mission[2] > 0 && (
               <ClockValue endAt={fleet.mission[2]} clock={clock} className="fleet-mission-clock tabular" />
@@ -326,12 +328,14 @@ function FleetCard({ fleet, repair, clock, presets, ready, busy, linked, fdiEnab
         </>}
         {isObserved && !isAway && <>
           {isAnchorage && <span className="status-badge status-anchorage">泊地修理</span>}
+          {isAnchorage && repair.state === 'pending' && <span className="fleet-mission">{repair.detail.reason}</span>}
+          {isAnchorage && repair.endAt !== null && clock.now >= repair.endAt && <span className="fleet-mission">全快見込み・母港確認待ち</span>}
           {isFatigue && <span className="status-badge status-fatigue">疲労回復</span>}
           {!isAnchorage && !isFatigue && <span className="status-badge status-standby">待機</span>}
-          {isAnchorage && (
+          {isAnchorage && firstRepairAt !== undefined && clock.now < firstRepairAt && (
             <span className="fleet-mission">
-              <span>次回回復</span>
-              <ClockValue endAt={anchorageNext} clock={clock} className="fleet-meta-clock-anchorage tabular" />
+              <span>初回回復</span>
+              <ClockValue endAt={firstRepairAt} clock={clock} className="fleet-meta-clock-anchorage tabular" />
             </span>
           )}
           {isFatigue && (
@@ -358,35 +362,48 @@ function FleetCard({ fleet, repair, clock, presets, ready, busy, linked, fdiEnab
         <div className="cond-targets" role="group" aria-label={`第${fleet.slot}艦隊の疲労目標`}>
           <span className="cond-targets-label">目標</span>
           <span className="cond-segment">
-            {choices.map(target => <button
+            {presets.map(target => <button
               key={target}
               type="button"
               className="cond-pill tabular"
               aria-pressed={target === fleet.target}
+              data-error={targetError?.control === target}
+              aria-describedby={targetError?.control === target ? targetErrorId : undefined}
+              title={targetError?.control === target ? targetError.message : undefined}
               disabled={!ready || busy}
-              onClick={() => setTarget(fleet.slot, fleet.target === target ? null : target)}
+              onClick={() => setTarget(fleet.slot, fleet.target === target ? null : target, target)}
             >{target}</button>)}
           </span>
         </div>
         <button
           type="button"
-          className="cond-pill"
+          className="cond-pill fleet-lock-button"
+          data-error={Boolean(lockError)}
+          aria-label={`第${fleet.slot}艦隊の手動ロック`}
           aria-pressed={fdiManual}
+          aria-describedby={lockError ? lockErrorId : undefined}
           disabled={!ready || busy}
           onClick={() => onToggleFdiLock(fleet.slot)}
-          title="この艦隊を手動で進発ロック"
-        >{fdiManual ? 'ロック中' : 'ロック'}</button>
+          title={lockError || (fdiManual ? '手動ロックを解除' : '手動ロックする')}
+        >
+          <svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+            <use href={`icons/fluent/locks.svg#${fdiManual ? 'closed' : 'open'}`} />
+          </svg>
+        </button>
       </div>
     </header>
 
-    {showSupply && <Supply
-      supply={fleet.portSupply}
-      close={(fleet.target ?? 0) >= 50 && !fleet.portSupply.valid && !busy
-        ? () => setTarget(fleet.slot, 49, true)
-        : undefined}
-    />}
-
-    <FleetShips ships={fleet.ships} repair={repair} clock={clock} isObserved={isObserved} />
+    <span className="control-status" id={targetErrorId} role="status">{targetError?.message}</span>
+    <span className="control-status" id={lockErrorId} role="status">{lockError}</span>
+    <div className="fleet-detail">
+      <FleetShips ships={fleet.ships} repair={repair} clock={clock} isObserved={isObserved} />
+      {showSupply && <Supply
+        supply={fleet.portSupply}
+        disabled={!ready || busy}
+        resetError={targetError?.control === 'reset' ? targetError.message : undefined}
+        onReset={() => setTarget(fleet.slot, 49, 'reset')}
+      />}
+    </div>
   </article>;
 }
 
@@ -436,6 +453,7 @@ function DockSection({ title, build = false, docks, clock, linkedKey, onHover }:
 
         const linkKey = active && !complete && dock.endAt ? `dock-${build ? 'kdock' : 'ndock'}-${dock.slot}` : null;
         const shipLabel = active || complete ? (dock.name || '—') : '—';
+        const shortName = shipLabel === '建造艦名非表示' ? '艦名非表示' : shipLabel;
         const timeClass = complete ? 'clock-anchorage' : build ? 'clock-build' : 'clock-repair';
 
         return <div
@@ -446,7 +464,7 @@ function DockSection({ title, build = false, docks, clock, linkedKey, onHover }:
         >
           <span className="dock-slot tabular">#{dock.slot}</span>
           <span className={`dock-state ${stateClass}`}>{label}</span>
-          <span className="dock-ship" title={shipLabel}>{shipLabel}</span>
+          <span className="dock-ship" title={shipLabel}>{shortName}</span>
           {active && !complete && dock.endAt
             ? <ClockValue endAt={dock.endAt} clock={clock} className={`dock-time ${timeClass} tabular`} />
             : <span className="dock-time tabular">{complete ? '完了' : '—'}</span>}
@@ -456,24 +474,194 @@ function DockSection({ title, build = false, docks, clock, linkedKey, onHover }:
   </div>;
 }
 
+const UPCOMING_PAGE_SIZE = 4;
+
+function UpcomingSchedule({ items, observed, clock, linkedKey, selectedKey, onHover, onSelect }: {
+  items: UpcomingItem[];
+  observed: boolean;
+  clock: Clock;
+  linkedKey: string | null;
+  selectedKey: string | null;
+  onHover: (key: string | null) => void;
+  onSelect: (key: string) => void;
+}) {
+  const [requestedPage, setRequestedPage] = useState(0);
+  const [reservation, setReservation] = useState<UpcomingItem | null>(null);
+  const panelRef = useRef<HTMLElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const lastPage = Math.max(0, Math.ceil(items.length / UPCOMING_PAGE_SIZE) - 1);
+  const page = Math.min(requestedPage, lastPage);
+  const start = page * UPCOMING_PAGE_SIZE;
+  const visible = items.slice(start, start + UPCOMING_PAGE_SIZE);
+  const count = items.length ? `${start + 1}–${start + visible.length} / 全${items.length}件` : '0件';
+  const changePage = useCallback((direction: number) => {
+    setRequestedPage(current => Math.max(0, Math.min(lastPage, Math.min(current, lastPage) + direction)));
+    onHover(null);
+  }, [lastPage, onHover]);
+
+  useEffect(() => {
+    setRequestedPage(current => Math.min(current, lastPage));
+  }, [lastPage]);
+
+  useEffect(() => {
+    const panel = panelRef.current;
+    const list = listRef.current;
+    if (!panel || !list) return;
+    let swipe: { id: number; x: number; y: number } | undefined;
+    let ignoreClickUntil = 0;
+    let lastWheelAt = -Infinity;
+    let wheelDistance = 0;
+    let wheelDirection = 0;
+    let wheelHandled = false;
+
+    function startSwipe(event: PointerEvent) {
+      ignoreClickUntil = 0;
+      if (event.isPrimary && event.pointerType !== 'mouse') swipe = { id: event.pointerId, x: event.clientX, y: event.clientY };
+    }
+    function cancelSwipe(event: PointerEvent) {
+      if (swipe?.id === event.pointerId) swipe = undefined;
+    }
+    function finishSwipe(event: PointerEvent) {
+      if (swipe?.id !== event.pointerId) return;
+      const x = event.clientX - swipe.x;
+      const y = event.clientY - swipe.y;
+      swipe = undefined;
+      if (Math.abs(x) < 36 || Math.abs(x) <= Math.abs(y)) return;
+      ignoreClickUntil = performance.now() + 350;
+      changePage(x < 0 ? 1 : -1);
+    }
+    function suppressSwipeClick(event: MouseEvent) {
+      if (event.detail === 0 || performance.now() >= ignoreClickUntil) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+    function scrollSchedule(event: WheelEvent) {
+      if (event.ctrlKey || !lastPage) return;
+      const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+      if (!delta) return;
+      event.preventDefault();
+      const now = performance.now();
+      const direction = Math.sign(delta);
+      if (now - lastWheelAt > 180 || direction !== wheelDirection) {
+        wheelDistance = 0;
+        wheelHandled = false;
+      }
+      lastWheelAt = now;
+      wheelDirection = direction;
+      if (wheelHandled) return;
+      const pixelsPerUnit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? panel?.clientWidth ?? 800 : 1;
+      wheelDistance += Math.abs(delta) * pixelsPerUnit;
+      if (wheelDistance < 24) return;
+      wheelHandled = true;
+      changePage(direction);
+    }
+    list.addEventListener('pointerdown', startSwipe);
+    list.addEventListener('pointercancel', cancelSwipe);
+    list.addEventListener('pointerup', finishSwipe);
+    list.addEventListener('click', suppressSwipeClick, true);
+    panel.addEventListener('wheel', scrollSchedule, { passive: false });
+    return () => {
+      list.removeEventListener('pointerdown', startSwipe);
+      list.removeEventListener('pointercancel', cancelSwipe);
+      list.removeEventListener('pointerup', finishSwipe);
+      list.removeEventListener('click', suppressSwipeClick, true);
+      panel.removeEventListener('wheel', scrollSchedule);
+    };
+  }, [changePage, lastPage]);
+
+  return <section className="pane-upcoming dash-card" aria-labelledby="upcoming-title" ref={panelRef}>
+    <div className="dash-card-header">
+      <span id="upcoming-title" className="dash-card-title"><Icon name="clock" size={13} /> 直近の予定</span>
+      <div className="upcoming-controls" role="group" aria-label="予定のページ">
+        <span className="dash-card-subtitle tabular" aria-live="polite">{count}</span>
+        <button type="button" aria-label="前の予定" disabled={page === 0} onClick={() => changePage(-1)}>‹</button>
+        <button type="button" aria-label="次の予定" disabled={page === lastPage} onClick={() => changePage(1)}>›</button>
+      </div>
+    </div>
+    <div className="upcoming-list" ref={listRef} aria-label={visible.length === 0 ? '直近の予定なし' : undefined}>
+      {visible.map((item, index) => <button
+        key={item.id}
+        type="button"
+        className={`upcoming-item upcoming-${item.kind}${item.targetKey && linkedKey === item.targetKey ? ' is-linked' : ''}`}
+        aria-pressed={item.targetKey ? selectedKey === item.targetKey : undefined}
+        aria-haspopup={item.targetKey === null ? 'dialog' : undefined}
+        title={`${item.title} ・ ${item.sub}`}
+        onMouseEnter={() => onHover(item.targetKey)}
+        onMouseLeave={() => onHover(null)}
+        onClick={() => {
+          if (item.targetKey) onSelect(item.targetKey);
+          else {
+            setReservation(item);
+            dialogRef.current?.showModal();
+          }
+        }}
+      >
+        <span className="upcoming-row-top">
+          <span className="upcoming-label-group">
+            <span className={`kind-badge kind-${item.kind}`}>{item.badge}</span>
+            <span className="upcoming-target-name">{item.title}</span>
+          </span>
+          <ClockValue endAt={item.endAt} clock={clock} className={`upcoming-clock clock-${item.kind} tabular`} />
+        </span>
+        <span className="upcoming-detail">
+          <span className="upcoming-order tabular">{start + index + 1}番目</span>
+          <span className="upcoming-sub">{item.sub}</span>
+        </span>
+      </button>)}
+      {Array.from({ length: UPCOMING_PAGE_SIZE - visible.length }, (_, index) => (
+        <div key={`upcoming-placeholder-${index}`} className="upcoming-item is-placeholder" aria-hidden="true">
+          {observed ? <span className="upcoming-sub">—</span> : <>
+            <span className="skeleton-bar skeleton-upcoming-title" />
+            <span className="skeleton-bar skeleton-upcoming-sub" />
+          </>}
+        </div>
+      ))}
+    </div>
+    <dialog ref={dialogRef} className="upcoming-dialog" aria-labelledby="upcoming-reservation-title">
+      <form method="dialog">
+        <h2 id="upcoming-reservation-title">手動予約</h2>
+        {reservation && <><p>{reservation.title}</p><ClockValue endAt={reservation.endAt} clock={clock} /></>}
+        <button type="submit">閉じる</button>
+      </form>
+    </dialog>
+  </section>;
+}
+
 function Dashboard() {
   const { snapshot, error } = useLiveView('popup');
   const [mode, setMode] = useState<ClockMode>('remaining');
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState('');
-  const [linkedKey, setLinkedKey] = useState<string | null>(null);
+  const [targetErrors, setTargetErrors] = useState<Partial<Record<number, TargetError>>>({});
+  const [lockErrors, setLockErrors] = useState<Partial<Record<number, string>>>({});
+  const [hoveredKey, setHoveredKey] = useState<string | null>(null);
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [reservations, setReservations] = useState<Reservation[]>([]);
+  const [reservationsError, setReservationsError] = useState('');
   const tick = useClock();
   const data = snapshot?.data ?? initialView;
+  const linkedKey = hoveredKey ?? selectedKey;
   const clock: Clock = { mode, now: snapshot ? data.now + Math.max(0, performance.now() - snapshot.receivedAt) : tick };
 
-  async function setTarget(slot: number, target: number | null, reset = false) {
+  useEffect(() => {
+    if (!data.configured) return;
+    let active = true;
+    void call('manual-list', {}).then(
+      result => { if (active) { setReservations(result.reservations); setReservationsError(''); } },
+      error => { if (active) setReservationsError(`手動予約を取得できません。 ${errorText(error)}`); },
+    );
+    return () => { active = false; };
+  }, [data.configured]);
+
+  async function setTarget(slot: number, target: number | null, control: TargetControl) {
     setBusy(true);
     try {
       await call('calculation-settings', { patch: { fatigueTargets: { [slot]: target } } });
-      setNotice(reset ? `給糧条件未達成のため、第${slot}艦隊の目標を49に設定しました。`
-        : `第${slot}艦隊の疲労目標を保存しました。`);
+      setTargetErrors(previous => ({ ...previous, [slot]: undefined }));
     } catch (err) {
-      setNotice(`疲労目標を保存できません。 ${errorText(err)}`);
+      setTargetErrors(previous => ({ ...previous, [slot]: {
+        control, message: `疲労目標を保存できません。 ${errorText(err)}`,
+      } }));
     } finally {
       setBusy(false);
     }
@@ -487,24 +675,25 @@ function Dashboard() {
       const res = (await chrome.runtime.sendMessage({
         type: 'fdi-settings',
         patch: { manualLockedFleets: next },
-      })) as { error?: string } | undefined;
+      })) as { error?: string; value?: unknown } | undefined;
       if (res?.error) throw new Error(res.error);
-      setNotice(current.includes(slot) ? `第${slot}艦隊の手動ロックを解除しました。` : `第${slot}艦隊を手動ロックしました。`);
+      if (!res || !Object.hasOwn(res, 'value')) throw new Error('拡張機能から応答がありません。');
+      setLockErrors(previous => ({ ...previous, [slot]: undefined }));
     } catch (err) {
-      setNotice(`手動ロックを変更できません。 ${errorText(err)}`);
+      setLockErrors(previous => ({ ...previous, [slot]: `手動ロックを変更できません。 ${errorText(err)}` }));
     } finally {
       setBusy(false);
     }
   }
 
   const last = data.latestReceipt;
+  const observationError = error || data.error;
+  const observedClock = { ...clock, mode: 'absolute' as const };
   const sendState = !snapshot ? '読み込み中' : !data.configured ? '中央サーバー未設定'
     : data.sending ? `送信待ち・送信中 ${data.sending}件`
-    : last ? statusLabels[last.status] + (last.receivedAt ? ' ' + time(last.receivedAt) : '') : '送信履歴なし';
+    : last ? statusLabels[last.status] + (last.receivedAt ? ` ${formatClock(last.receivedAt, observedClock)}` : '') : '送信履歴なし';
 
-  const activeTimers = collectActiveTimers(data, clock);
-  const visibleTimers = activeTimers.slice(0, 4);
-  const timerSubtitle = activeTimers.length > 4 ? `直近4件 / 全${activeTimers.length}件` : `${activeTimers.length}件`;
+  const upcomingItems = collectUpcomingItems(data, data.configured ? reservations : [], clock.now);
 
   return <main className="dashboard">
     <div className="dash-app">
@@ -514,11 +703,15 @@ function Dashboard() {
             <span className="dash-brand-icon"><Icon name="anchor" size={17} /></span>
             <span>艦これ 終了予定通知</span>
           </h1>
-          <div className="observe-status tabular">
-            <span className={`live-dot${data.collector ? '' : ' is-idle'}`} aria-hidden="true" />
-            <span>{data.collector ? '観測中' : '観測待ち'} {data.observedAt ? time(data.observedAt) : '未観測'}</span>
+          <div className="observe-status tabular" title={observationError || undefined}>
+            <span className={`live-dot${data.collector ? '' : ' is-idle'}`}
+              data-error={Boolean(observationError)} aria-hidden="true" />
+            <span title={data.observedAt ? time(data.observedAt) : undefined}>
+              {data.collector ? '観測中' : '観測待ち'} {data.observedAt ? formatClock(data.observedAt, observedClock) : '未観測'}
+            </span>
+            <span className="control-status" role="status">{observationError}</span>
             <span aria-hidden="true">・</span>
-            <span className="sync-badge" role="status">
+            <span className="sync-badge" role="status" title={last?.receivedAt ? time(last.receivedAt) : undefined}>
               <span className="sync-icon"><Icon name="check" size={12} /></span>
               <span>{sendState}</span>
             </span>
@@ -533,58 +726,15 @@ function Dashboard() {
           <span className="dash-divider" aria-hidden="true" />
           <nav className="dash-actions" aria-label="関連画面">
             <a href="panel.html" target="_blank" rel="noreferrer" className="dash-action-btn btn-primary-soft"><Icon name="send" size={13} /> 観測・送信</a>
-            <a href="settings.html#reservations" target="_blank" rel="noreferrer" className="dash-action-btn"><Icon name="calendar" size={13} /> 手動予約</a>
+            <a href="settings.html#reservations" target="_blank" rel="noreferrer" className="dash-action-btn" title={reservationsError || undefined}><Icon name="calendar" size={13} /> 手動予約</a>
             <a href="settings.html" target="_blank" rel="noreferrer" className="dash-action-btn"><Icon name="gear" size={13} /> 設定</a>
           </nav>
         </div>
       </header>
 
-      {(error || data.error) && <p className="warning" role="alert">観測情報を取得できません。 {error || data.error}</p>}
-      {notice && <p className="feedback" role="status">{notice}</p>}
-
       <div className="dash-workspace">
-        <section className="pane-timers dash-card" aria-label="稼働中タイマー">
-          <div className="dash-card-header">
-            <span className="dash-card-title"><Icon name="clock" size={14} /> ACTIVE TIMERS</span>
-            <span className="dash-card-subtitle tabular">{timerSubtitle}</span>
-          </div>
-          <div className="timer-list" aria-label={visibleTimers.length === 0 ? '稼働中のタイマーなし' : undefined}>
-            {visibleTimers.map(item => <div
-              key={item.id}
-              className={`timer-item timer-${item.kind}${linkedKey === item.targetKey ? ' is-linked' : ''}`}
-              onMouseEnter={() => setLinkedKey(item.targetKey)}
-              onMouseLeave={() => setLinkedKey(null)}
-            >
-              <div className="timer-row-top">
-                <div className="timer-label-group">
-                  <span className={`kind-badge kind-${item.kind}`}>{item.badge}</span>
-                  <span className="timer-target-name" title={item.title}>{item.title}</span>
-                </div>
-                <ClockValue endAt={item.endAt} clock={clock} className={`timer-clock clock-${item.kind} tabular`} />
-              </div>
-              <div className="timer-sub" title={item.sub}>{item.sub}</div>
-            </div>)}
-            {Array.from({ length: Math.max(0, 4 - visibleTimers.length) }, (_, index) => (
-              <div key={`timer-ph-${index}`} className="timer-item is-placeholder" aria-hidden="true">
-                {data.observedAt ? <>
-                  <div className="timer-row-top">
-                    <span className="timer-target-name">—</span>
-                    <span className="timer-clock tabular">—</span>
-                  </div>
-                  <div className="timer-sub">—</div>
-                </> : <>
-                  <div className="timer-row-top">
-                    <span className="skeleton-bar skeleton-timer-title" />
-                    <span className="skeleton-bar skeleton-timer-clock" />
-                  </div>
-                  <div className="timer-sub">
-                    <span className="skeleton-bar skeleton-timer-sub" />
-                  </div>
-                </>}
-              </div>
-            ))}
-          </div>
-        </section>
+        <UpcomingSchedule items={upcomingItems} observed={data.observedAt !== null} clock={clock} linkedKey={linkedKey}
+          selectedKey={selectedKey} onHover={setHoveredKey} onSelect={key => setSelectedKey(previous => previous === key ? null : key)} />
 
         <section className="pane-fleets" aria-label="艦隊状況">
           {data.fleets.map(fleet => <FleetCard
@@ -599,7 +749,9 @@ function Dashboard() {
             fdiEnabled={data.fdi?.enabled ?? true}
             fdiLocked={Boolean(data.fdi?.lockedSlots.includes(fleet.slot))}
             fdiManual={Boolean(data.fdi?.manualLockedFleets.includes(fleet.slot))}
-            onHover={setLinkedKey}
+            targetError={targetErrors[fleet.slot]}
+            lockError={lockErrors[fleet.slot]}
+            onHover={setHoveredKey}
             setTarget={setTarget}
             onToggleFdiLock={toggleFdiLock}
           />)}
@@ -610,8 +762,8 @@ function Dashboard() {
             <span className="dash-card-title"><Icon name="wrench" size={14} /> DOCKS ドック状況</span>
           </div>
           <div className="dock-body">
-            <DockSection title="入渠" docks={data.repair} clock={clock} linkedKey={linkedKey} onHover={setLinkedKey} />
-            <DockSection title="建造" build docks={data.build} clock={clock} linkedKey={linkedKey} onHover={setLinkedKey} />
+            <DockSection title="入渠" docks={data.repair} clock={clock} linkedKey={linkedKey} onHover={setHoveredKey} />
+            <DockSection title="建造" build docks={data.build} clock={clock} linkedKey={linkedKey} onHover={setHoveredKey} />
           </div>
         </aside>
       </div>

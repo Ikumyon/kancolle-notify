@@ -30,17 +30,19 @@ export interface RepairShip {
   hp: number;
   maxHp: number;
   repairMs: number;
+  timeMod?: number;
 }
 
 export interface RepairProgress extends RepairShip {
   finishAt: number;
   healedAt20: number;
   hpNow: number;
-  healed: number;
+  nextAt: number | null;
 }
 
 export interface TimerDetail {
   reason?: string;
+  anchorageEligible?: boolean;
   startAt?: number;
   firstAt?: number;
   ships?: RepairProgress[];

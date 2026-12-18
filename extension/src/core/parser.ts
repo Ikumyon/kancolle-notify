@@ -7,7 +7,7 @@ const ship = { api_id: 0, api_ship_id: 0, api_nowhp: 0, api_maxhp: 0, api_cond: 
 const fleet = { api_id: 0, api_name: '', api_ship: [0], api_mission: [0] };
 const dock = { api_id: 0, api_state: 0, api_ship_id: 0, api_created_ship_id: 0, api_complete_time: 0 };
 const gear = { api_id: 0, api_slotitem_id: 0 };
-const data = { api_ship: [ship], api_ship_data: [ship], api_deck_port: [fleet], api_deck_data: [fleet],
+const data = { api_ship: [ship], api_ship_data: [ship], api_deck_port: [fleet], api_deck_data: [fleet], api_combined_flag: 0,
   api_ndock: [dock], api_kdock: [dock], api_slot_item: [gear], api_complatetime: 0, api_mission: [0],
   api_mst_ship: [{ api_id: 0, api_name: '', api_stype: 0, api_ctype: 0, api_fuel_max: 0, api_bull_max: 0 }],
   api_mst_mission: [{ api_id: 0, api_name: '' }], api_mst_slotitem: [{ api_id: 0, api_type: [0] }] };
@@ -39,11 +39,11 @@ const known = new Set(['api_start2', 'api_start2/getData', 'api_port/port', ...O
   'api_get_member/mapinfo', 'api_get_member/mission',
   'api_req_mission/start', 'api_req_mission/result', 'api_req_mission/return_instruction',
   'api_req_nyukyo/start', 'api_req_nyukyo/speedchange', 'api_req_kousyou/createship',
-  'api_req_kousyou/createship_speedchange', 'api_req_kousyou/getship', 'api_req_hensei/change',
+  'api_req_kousyou/createship_speedchange', 'api_req_kousyou/getship', 'api_req_hensei/change', 'api_req_hensei/combined',
   'api_req_hensei/preset_select', 'api_req_hokyu/charge', 'api_req_member/itemuse_cond',
   'api_req_kousyou/destroyship', 'api_req_kousyou/createitem', 'api_req_kousyou/destroyitem2', 'api_req_kousyou/remodel_slot']);
 const fields = new Set(['api_id', 'api_ship_idx', 'api_deck_id', 'api_ndock_id', 'api_kdock_id',
-  'api_ship_id', 'api_highspeed', 'api_mission_id', 'api_slot_idx', 'api_item_id', 'api_slotitem_ids']);
+  'api_ship_id', 'api_highspeed', 'api_mission_id', 'api_slot_idx', 'api_item_id', 'api_slotitem_ids', 'api_combined_type']);
 export function supported(api: string) {
   return known.has(api) || /^api_req_(map|sortie|battle_midnight|practice|combined_battle|kaisou)\/[a-z_]+$/.test(api);
 }

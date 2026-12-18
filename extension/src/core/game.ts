@@ -38,6 +38,7 @@ export interface ShipMaster {
   api_id: number;
   api_name: string;
   api_stype: number;
+  api_ctype?: number;
   api_fuel_max?: number;
   api_bull_max?: number;
 }
@@ -63,11 +64,15 @@ export interface Game {
   gearMasters: Record<number, GearMaster>;
   portReady: boolean;
   away: Record<number, boolean>;
-  akashiAt: Record<number, number>;
+  anchorageStartedAt: number | null;
+  anchoragePortKnown: boolean;
+  sortieFleets: number[];
+  combinedFleet: boolean;
   portSupplyAt: Record<number, number>;
 }
 
 export interface ApiData {
+  api_combined_flag?: number;
   api_ship?: Ship[] | Ship;
   api_ship_data?: Ship[] | Ship | { api_set_ship?: Ship; api_unset_ship?: Ship };
   api_deck_port?: Fleet[];

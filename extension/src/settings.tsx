@@ -41,6 +41,11 @@ function Settings() {
   const [connection, setConnection] = useState<Connection>({ url: '', token: '' });
   const [target, setTarget] = useState(String(defaults.fatigueTarget));
   const [presets, setPresets] = useState(defaults.fatiguePresets.join(', '));
+  const presetParts = presets.trim().split(/[,、\s]+/);
+  const targetChoices = [...new Set(presetParts
+    .filter(value => /^\d{1,2}$/.test(value) && Number(value) <= 54)
+    .map(Number))];
+  const selectedTarget = targetChoices.includes(Number(target)) ? String(Number(target)) : '';
   const [notification, setNotification] = useState<NotificationSettings>();
   const [fdiSettings, setFdiSettings] = useState<FdiSettings>(DEFAULT_FDI_SETTINGS);
   const [reservations, setReservations] = useState<Reservation[]>();
@@ -111,10 +116,12 @@ function Settings() {
   function saveCalculation(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     void calculationAction.run(async () => {
-      const parts = presets.trim().split(/[,、\s]+/);
-      if (parts.some(value => !/^\d{1,2}$/.test(value))) throw new Error('目標には0〜54の整数を入力してください。');
+      if (presetParts.some(value => !/^\d{1,2}$/.test(value) || Number(value) > 54)) {
+        throw new Error('目標には0〜54の整数を入力してください。');
+      }
+      if (!selectedTarget) throw new Error('疲労の目標condを候補から選んでください。');
       const result = await call('calculation-settings', {
-        patch: { fatigueTarget: Number(target), fatiguePresets: parts.map(Number) },
+        patch: { fatigueTarget: Number(selectedTarget), fatiguePresets: presetParts.map(Number) },
       });
       setTarget(String(result.fatigueTarget));
       setPresets(result.fatiguePresets.join(', '));
@@ -182,8 +189,12 @@ function Settings() {
       <h2>回復計算</h2>
       <form onSubmit={saveCalculation}>
         <fieldset disabled={initializing || calculationAction.busy}>
-          <label>疲労の目標cond<input type="number" min={0} max={54} step={1} required value={target}
-            onChange={event => setTarget(event.target.value)} /></label>
+          <label>疲労の目標cond
+            <select required value={selectedTarget} onChange={event => setTarget(event.target.value)}>
+              <option value="" disabled>目標候補から選択</option>
+              {targetChoices.map(value => <option key={value} value={value}>{value}</option>)}
+            </select>
+          </label>
           <label>ダッシュボードに出す目標候補<input value={presets} required onChange={event => setPresets(event.target.value)} /></label>
           <p className="muted">0〜54の整数を、カンマ区切りで最大12件指定できます。</p>
           <button className="primary">回復計算設定を保存</button>

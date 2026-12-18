@@ -1,4 +1,4 @@
-import type { CalculationSettings, TimerState } from '../contracts';
+import type { CalculationSettings, TimerDetail, TimerState } from '../contracts';
 import type { Game } from './game';
 import { targetFor } from './recovery';
 
@@ -59,15 +59,22 @@ export function nextFdiScreen(
   return { screen: prevScreen, resetDismissed: false };
 }
 
+function isBelowSupplyCapacity(amount: number | undefined, capacity: number | undefined): boolean {
+  return amount !== undefined && capacity !== undefined &&
+    Number.isSafeInteger(amount) && amount >= 0 &&
+    Number.isSafeInteger(capacity) && capacity > 0 && amount < capacity;
+}
+
 export function evaluateFdi(
   game: Game,
-  timers: Record<string, { state: TimerState; endAt?: number | null }>,
+  timers: Record<string, { state: TimerState; endAt?: number | null; detail?: TimerDetail }>,
   calcSettings: CalculationSettings,
   screen: FdiScreen,
   dismissedForScreen: boolean,
   settings: FdiSettings
 ): FdiEvaluation {
   const manualSet = new Set(settings.manualLockedFleets);
+  const repairDocks = Object.values(game.repair);
   const alerts: FdiFleetAlert[] = [];
   const lockedSlots: number[] = [];
 
@@ -77,12 +84,9 @@ export function evaluateFdi(
     const onExpedition = Boolean(fleet?.api_mission?.[0] && fleet.api_mission[0] !== 0);
     const reasons: string[] = [];
 
-    // 1. 泊地修理（本体 akashi タイマーと完全連動）
-    if (settings.guardAnchorageRepair && !onExpedition && slot <= 2) {
-      const akashiTimer = timers[`akashi:${slot}`];
-      if (akashiTimer?.state === 'active') {
-        reasons.push('泊地修理中');
-      }
+    const anchorage = timers[`akashi:${slot}`];
+    if (settings.guardAnchorageRepair && !onExpedition && anchorage?.detail?.anchorageEligible) {
+      reasons.push(anchorage.state === 'active' ? '泊地修理中' : `泊地修理（${anchorage.detail.reason}）`);
     }
 
     // 2. 疲労抜き（本体の疲労回復目標・fatigue タイマーと完全連動）
@@ -107,8 +111,36 @@ export function evaluateFdi(
       reasons.push('手動ロック中');
     }
 
+    // 4. 大破（KC3改の艦隊判定に合わせ、入渠中とHP 0の艦を除外）
+    const hasHeavilyDamagedShip = !onExpedition && shipIds.some((id) => {
+      const ship = game.ships[id];
+      if (!ship) return false;
+      const { api_nowhp: hp, api_maxhp: maxHp } = ship;
+      return Number.isSafeInteger(hp) && hp > 0 &&
+        Number.isSafeInteger(maxHp) && maxHp > 0 && hp * 4 <= maxHp &&
+        !repairDocks.some((dock) => dock.api_state > 0 && dock.api_ship_id === id);
+    });
+    if (hasHeavilyDamagedShip) {
+      reasons.push('大破艦あり');
+    }
+
+    // 5. 遠征前の補給（燃料または弾薬が満タン未満）
+    const eligibleForExpeditionSupplyCheck = screen === 'expedition' && slot >= 2 && !onExpedition;
+    const hasUnsuppliedShip = eligibleForExpeditionSupplyCheck && shipIds.some((id) => {
+      const ship = game.ships[id];
+      if (!ship) return false;
+      const master = game.shipMasters[ship.api_ship_id];
+      return isBelowSupplyCapacity(ship.api_fuel, master?.api_fuel_max) ||
+        isBelowSupplyCapacity(ship.api_bull, master?.api_bull_max);
+    });
+    if (hasUnsuppliedShip) {
+      reasons.push('補給不足の艦あり');
+    }
+
     if (reasons.length > 0) {
       lockedSlots.push(slot);
+      if (screen === 'expedition' && slot === 1) continue;
+
       alerts.push({
         deckId: slot,
         deckName: fleet?.api_name || `第${slot}艦隊`,

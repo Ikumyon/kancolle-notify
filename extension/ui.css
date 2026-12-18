@@ -116,10 +116,10 @@ nav { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
 .warning a { margin-inline-start: 8px; }
 .feedback { color: var(--ink); background: var(--quiet); }
 
-/* Chromium measures the document before sizing an extension action popup. */
+/* Request the usual popup width while allowing a smaller host viewport. */
 .popup-document {
-  min-width: 800px;
-  width: 100%;
+  inline-size: 800px;
+  max-inline-size: 100%;
 }
 
 .dashboard {
@@ -153,15 +153,13 @@ nav { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
 }
 
 .dashboard .tabular { font-variant-numeric: tabular-nums; }
-.dashboard .warning, .dashboard .feedback { margin: 0; padding: 5px 10px; font-size: 12px; }
-
 .dashboard .dash-app {
-  max-width: 1240px;
+  max-width: 800px;
   margin: 0 auto;
-  padding: 8px 14px 10px;
+  padding: 4px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 4px;
 }
 
 .dashboard .dash-topbar {
@@ -169,25 +167,25 @@ nav { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  flex-wrap: wrap;
-  padding-bottom: 6px;
+  padding-bottom: 3px;
   border-bottom: 1px solid var(--line);
 }
 
 .dashboard .dash-topbar-left {
   display: flex;
-  align-items: baseline;
-  gap: 12px;
-  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
 }
 
 .dashboard .dash-topbar h1 {
-  font-size: 16px;
+  font-size: 14px;
   font-weight: 700;
   letter-spacing: -0.02em;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 4px;
 }
 
 .dashboard .dash-brand-icon {
@@ -198,15 +196,18 @@ nav { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
 .dashboard .observe-status {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font-size: 12px;
+  gap: 4px;
+  min-width: 0;
+  font-size: 10px;
   color: var(--muted);
-  flex-wrap: wrap;
+  overflow: hidden;
 }
 
+.dashboard .sync-badge > :last-child { overflow: hidden; text-overflow: ellipsis; }
+
 .dashboard .live-dot {
-  width: 8px;
-  height: 8px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: var(--ready);
   box-shadow: 0 0 0 3px rgba(161, 233, 201, 0.18);
@@ -218,11 +219,17 @@ nav { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
   box-shadow: none;
 }
 
+.dashboard .live-dot[data-error="true"] {
+  background: var(--exhausted);
+  box-shadow: 0 0 0 3px var(--exhausted-bg);
+}
+
 .dashboard .sync-badge {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   color: var(--muted);
+  min-width: 0;
 }
 
 .dashboard .sync-icon {
@@ -233,27 +240,28 @@ nav { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
 .dashboard .dash-topbar-right {
   display: flex;
   align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+  gap: 5px;
+  flex-shrink: 0;
 }
 
 .dashboard .dash-segmented {
   display: inline-flex;
   background: var(--surface-2);
   border: 1px solid var(--line);
-  border-radius: 9px;
-  padding: 2px;
-  gap: 2px;
+  border-radius: 6px;
+  padding: 1px;
+  gap: 1px;
 }
 
 .dashboard .dash-segmented button {
   border: none;
   background: transparent;
   color: var(--muted);
-  padding: 3px 10px;
+  padding: 2px 5px;
   min-height: unset;
-  border-radius: 7px;
-  font-size: 11.5px;
+  border-radius: 4px;
+  font-size: 11px;
+  white-space: nowrap;
   font-weight: 600;
 }
 
@@ -276,20 +284,20 @@ nav { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
 .dashboard .dash-actions {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
+  gap: 4px;
 }
 
 .dashboard .dash-action-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 3px 9px;
+  gap: 3px;
+  padding: 2px 5px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 5px;
   background: var(--surface);
   color: var(--ink);
-  font-size: 12px;
+  font-size: 11px;
+  white-space: nowrap;
   font-weight: 500;
   text-decoration: none;
   transition: background-color 0.15s ease, border-color 0.15s ease;
@@ -305,16 +313,15 @@ nav { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
   font-weight: 600;
 }
 
-/* ハイブリッド配置: 1140px以上は3カラム [timers | fleets | docks] */
 .dashboard .dash-workspace {
   display: grid;
-  grid-template-columns: 218px minmax(0, 1fr) 234px;
-  grid-template-areas: "timers fleets docks";
-  gap: 10px;
-  align-items: stretch;
+  grid-template-columns: minmax(0, 1fr) 198px;
+  grid-template-areas: "timers timers" "fleets docks";
+  gap: 4px;
+  align-items: start;
 }
 
-.dashboard .pane-timers {
+.dashboard .pane-upcoming {
   grid-area: timers;
   min-width: 0;
   display: flex;
@@ -326,7 +333,7 @@ nav { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 3px;
 }
 
 .dashboard .pane-docks {
@@ -339,17 +346,14 @@ nav { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
 .dashboard .dash-card {
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 10px;
-  overflow: hidden;
+  border-radius: 8px;
 }
 
 .dashboard .dash-card-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 6px 10px;
-  background: var(--surface-2);
-  border-bottom: 1px solid var(--line);
+  padding: 2px 6px;
   gap: 8px;
 }
 
@@ -369,31 +373,36 @@ nav { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
   white-space: nowrap;
 }
 
-/* Active Timers */
-.dashboard .timer-list {
-  flex: 1;
+/* Upcoming */
+.dashboard .upcoming-list {
   display: grid;
-  grid-template-columns: 1fr;
-  grid-template-rows: repeat(4, 1fr);
-  gap: 5px;
-  padding: 6px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  padding: 0 4px 4px;
+  touch-action: pan-y;
 }
 
-.dashboard .timer-item {
+.dashboard .upcoming-controls { display: flex; align-items: center; gap: 4px; }
+.dashboard .upcoming-controls button { min-height: unset; padding: 0 6px; border-radius: 5px; }
+
+.dashboard .upcoming-item {
   background: var(--surface-2);
   border: 1px solid var(--line);
   border-left: 3px solid var(--line);
-  border-radius: 7px;
-  padding: 5px 8px;
+  border-radius: 5px;
+  padding: 1px 5px;
   display: flex;
   flex-direction: column;
   justify-content: center;
-  gap: 2px;
+  gap: 0;
   min-width: 0;
+  min-height: 35px;
+  height: 35px;
+  text-align: left;
   transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
 }
 
-.dashboard .timer-item.is-placeholder {
+.dashboard .upcoming-item.is-placeholder {
   background: transparent;
   border-style: dashed;
   border-left-style: dashed;
@@ -402,43 +411,39 @@ nav { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
   pointer-events: none;
 }
 
-.dashboard .timer-item.is-placeholder .timer-target-name,
-.dashboard .timer-item.is-placeholder .timer-clock,
-.dashboard .timer-item.is-placeholder .timer-sub {
-  color: var(--muted);
-}
+.dashboard .upcoming-item.upcoming-fatigue { border-left-color: var(--warning); }
+.dashboard .upcoming-item.upcoming-anchorage { border-left-color: var(--ready); }
+.dashboard .upcoming-item.upcoming-build { border-left-color: var(--build); }
+.dashboard .upcoming-item.upcoming-expedition { border-left-color: var(--active); }
+.dashboard .upcoming-item.upcoming-repair { border-left-color: var(--repair); }
+.dashboard .upcoming-item.upcoming-manual { border-left-color: var(--active); }
 
-.dashboard .timer-item.timer-fatigue { border-left-color: var(--warning); }
-.dashboard .timer-item.timer-anchorage { border-left-color: var(--ready); }
-.dashboard .timer-item.timer-build { border-left-color: var(--build); }
-.dashboard .timer-item.timer-expedition { border-left-color: var(--active); }
-.dashboard .timer-item.timer-repair { border-left-color: var(--repair); }
-
-.dashboard .timer-item:hover,
-.dashboard .timer-item.is-linked {
+.dashboard .upcoming-item:hover,
+.dashboard .upcoming-item.is-linked {
   border-color: var(--accent);
   box-shadow: 0 0 0 1px var(--accent);
 }
 
-.dashboard .timer-row-top {
+.dashboard .upcoming-row-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 4px;
   min-width: 0;
+  width: 100%;
 }
 
-.dashboard .timer-label-group {
+.dashboard .upcoming-label-group {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 3px;
   min-width: 0;
 }
 
 .dashboard .kind-badge {
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 700;
-  padding: 1px 6px;
+  padding: 0 4px;
   border-radius: 5px;
   flex-shrink: 0;
 }
@@ -448,17 +453,18 @@ nav { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
 .dashboard .kind-expedition { color: var(--active); background: var(--active-bg); }
 .dashboard .kind-repair { color: var(--repair); background: var(--repair-bg); }
 .dashboard .kind-build { color: var(--build); background: var(--build-bg); }
+.dashboard .kind-manual { color: var(--active); background: var(--active-bg); }
 
-.dashboard .timer-target-name {
+.dashboard .upcoming-target-name {
   font-weight: 650;
-  font-size: 12px;
+  font-size: 11px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.dashboard .timer-clock {
-  font-size: 13.5px;
+.dashboard .upcoming-clock {
+  font-size: 12px;
   font-weight: 750;
   white-space: nowrap;
   flex-shrink: 0;
@@ -469,33 +475,39 @@ nav { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
 .dashboard .clock-expedition { color: var(--active); }
 .dashboard .clock-repair { color: var(--repair); }
 .dashboard .clock-build { color: var(--build); }
+.dashboard .clock-manual { color: var(--active); }
 
-.dashboard .timer-sub {
-  font-size: 11px;
+.dashboard .upcoming-detail { display: flex; align-items: center; gap: 5px; min-width: 0; width: 100%; }
+.dashboard .upcoming-order { flex: none; color: var(--muted); font-size: 10px; }
+
+.dashboard .upcoming-sub {
+  font-size: 10.5px;
   color: var(--muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
+.dashboard .upcoming-dialog { width: min(430px, 100%); padding: 10px; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
+.dashboard .upcoming-dialog::backdrop { background: rgb(0 0 0 / .55); }
+.dashboard .upcoming-dialog form { display: grid; justify-items: start; gap: 6px; overflow-wrap: anywhere; }
+
 /* Docks */
 .dashboard .dock-body {
-  flex: 1;
-  padding: 7px 9px;
+  padding: 3px 5px 4px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 5px;
 }
 
 .dashboard .dock-group {
-  flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
 }
 
 .dashboard .dock-group + .dock-group {
-  padding-top: 7px;
+  padding-top: 4px;
   border-top: 1px solid var(--line);
 }
 
@@ -522,23 +534,22 @@ nav { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
 }
 
 .dashboard .dock-list {
-  flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
 }
 
 .dashboard .dock-row {
-  flex: 1;
   display: grid;
-  grid-template-columns: 20px auto minmax(0, 1fr) auto;
+  grid-template-columns: 16px auto minmax(0, 1fr) auto;
   align-items: center;
-  gap: 5px;
-  padding: 4px 7px;
+  gap: 4px;
+  padding: 1px 4px;
   border-radius: 6px;
   background: var(--surface-2);
   border: 1px solid var(--line);
-  font-size: 11.5px;
+  font-size: 11px;
+  line-height: 14px;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
@@ -565,7 +576,7 @@ nav { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
 }
 
 .dashboard .dock-slot {
-  font-size: 11.5px;
+  font-size: 10.5px;
   font-weight: 700;
   color: var(--muted);
 }
@@ -573,7 +584,7 @@ nav { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
 .dashboard .dock-state {
   font-size: 10.5px;
   font-weight: 700;
-  padding: 0 5px;
+  padding: 0 3px;
   border-radius: 5px;
   white-space: nowrap;
 }
@@ -598,7 +609,7 @@ nav { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
 }
 
 .dashboard .dock-time {
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 700;
   white-space: nowrap;
 }
@@ -614,11 +625,11 @@ nav { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
   background: var(--surface);
   border: 1px solid var(--line);
   border-left: 3px solid var(--line);
-  border-radius: 10px;
-  padding: 6px 10px 7px;
+  border-radius: 8px;
+  padding: 1px 4px 2px;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 2px;
   min-width: 0;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
@@ -635,22 +646,34 @@ nav { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
 }
 
 .dashboard .fleet-head {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  flex-wrap: wrap;
+  gap: 4px;
+  min-height: 23px;
 }
 
 .dashboard .fleet-head-left {
   display: flex;
   align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.dashboard .fleet-head-left > :is(.fleet-name, .status-badge, .ship-count) { flex: none; }
+
+.dashboard .fleet-head-left > :is(.fleet-custom-name, .fleet-mission),
+.dashboard .fleet-mission > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .dashboard .fleet-name {
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 750;
   letter-spacing: -0.01em;
 }
@@ -661,9 +684,9 @@ nav { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
 }
 
 .dashboard .status-badge {
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 700;
-  padding: 1px 6px;
+  padding: 0 4px;
   border-radius: 999px;
 }
 
@@ -674,13 +697,13 @@ nav { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
 .dashboard .status-fdi { color: #fbbf24; background: rgba(245, 158, 11, 0.16); border: 1px solid rgba(245, 158, 11, 0.45); }
 .dashboard .status-unknown { color: var(--muted); background: var(--quiet); }
 
-.dashboard .ship-count { font-size: 11.5px; color: var(--muted); }
+.dashboard .ship-count { font-size: 10.5px; color: var(--muted); }
 
 .dashboard .fleet-mission {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 11.5px;
+  font-size: 10.5px;
   color: var(--muted);
 }
 
@@ -691,32 +714,40 @@ nav { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
 .dashboard .fleet-head-right {
   display: flex;
   align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+  gap: 5px;
+  white-space: nowrap;
 }
 
 .dashboard .cond-readout {
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 650;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 3px;
 }
 
 .dashboard .cond-readout .label { color: var(--muted); font-weight: 500; }
 .dashboard .cond-recovering { color: var(--warning); }
 
+.dashboard .cond-readout > :last-child {
+  inline-size: 7ch;
+  text-align: end;
+  white-space: nowrap;
+}
+
 .dashboard .cond-targets {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 3px;
+  min-width: 0;
 }
 
-.dashboard .cond-targets-label { font-size: 11.5px; color: var(--muted); }
+.dashboard .cond-targets-label { font-size: 11px; color: var(--muted); }
 
 .dashboard .cond-segment {
   display: inline-flex;
   align-items: center;
+  min-width: 0;
   background: var(--surface-2);
   border: 1px solid var(--line);
   border-radius: 7px;
@@ -747,33 +778,63 @@ nav { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
   color: var(--accent-ink);
 }
 
-/* Port Supply Banner */
+.dashboard .cond-segment .cond-pill {
+  flex: none;
+  inline-size: 18px;
+  min-width: 18px;
+  padding-inline: 0;
+  text-align: center;
+}
+
+.dashboard .cond-pill[data-error="true"],
+.dashboard .dash-supply-reset[data-error="true"] {
+  background: var(--exhausted-bg);
+  color: var(--exhausted);
+  box-shadow: inset 0 0 0 1px var(--exhausted);
+}
+
+.dashboard button.cond-pill[data-error="true"]:hover:not(:disabled) {
+  background: var(--exhausted-bg);
+  color: var(--exhausted);
+}
+
+.dashboard .cond-pill.fleet-lock-button {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  min-width: 22px;
+  min-height: 20px;
+  padding: 0;
+}
+
+.dashboard .fleet-detail {
+  position: relative;
+  min-width: 0;
+}
+
+.dashboard .fleet-detail:has(> .dash-supply) > .ship-grid {
+  visibility: hidden;
+}
+
 .dashboard .dash-supply {
-  border-top: 1px solid var(--line);
-  padding-top: 4px;
+  position: absolute;
+  inset: 0;
   display: flex;
-  flex-direction: column;
-  gap: 3px;
+  align-items: center;
+  gap: 7px;
+  padding-inline: 4px;
   font-size: 11px;
 }
 
-.dashboard .dash-supply-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
+.dashboard .dash-supply strong { color: var(--warning); white-space: nowrap; }
 
-.dashboard .dash-supply-reason {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.dashboard .dash-supply-close {
+.dashboard .dash-supply-reset {
+  flex: none;
   min-height: unset;
-  padding: 1px 6px;
+  padding: 1px 5px;
+  margin-inline-start: auto;
   font-size: 11px;
+  line-height: 1.4;
 }
 
 .dashboard .dash-checklist {
@@ -783,38 +844,33 @@ nav { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
   gap: 2px 8px;
 }
 
-.dashboard .dash-checklist li {
-  display: inline-flex;
-  align-items: center;
+.dashboard .control-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.dashboard .ship-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 3px;
 }
 
-.dashboard .dash-checklist [data-ok="true"] { color: var(--ready); }
-.dashboard .dash-checklist [data-ok="false"] { color: var(--warning); }
-
-/* Ship Grid (3x2 / 7隻時4x2) */
-.dashboard .ship-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 4px;
-}
-
 .dashboard .ship-grid:has(.ship-cell:nth-child(7)) {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-}
-
-.dashboard .ship-grid:has(.ship-cell:nth-child(7)) .ship-cell {
-  padding: 4px 6px 3px;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
 }
 
 .dashboard .ship-cell {
   background: var(--surface-2);
   border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 4px 7px 3px;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
+  border-radius: 5px;
+  padding: 1px 3px;
+  display: grid;
+  grid-template-rows: 13px 12px 10px;
+  min-width: 0;
+  gap: 1px;
 }
 
 .dashboard .ship-cell.is-healing {
@@ -832,10 +888,6 @@ nav { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
   opacity: 0.28;
 }
 
-.dashboard .ship-cell.is-placeholder .ship-cell-top {
-  min-height: 15px;
-}
-
 .dashboard .ship-cell.is-placeholder .ship-name {
   color: var(--muted);
 }
@@ -851,20 +903,12 @@ nav { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
 .dashboard .skeleton-name { width: 58%; }
 .dashboard .skeleton-cond { width: 20px; }
 .dashboard .skeleton-hp { width: 34px; }
-.dashboard .skeleton-timer-title { width: 55%; }
-.dashboard .skeleton-timer-clock { width: 42px; }
-.dashboard .skeleton-timer-sub { width: 70%; height: 8px; }
-
-.dashboard .ship-cell-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-}
+.dashboard .skeleton-upcoming-title { width: 55%; }
+.dashboard .skeleton-upcoming-sub { width: 70%; height: 8px; }
 
 .dashboard .ship-name {
-  font-size: 12px;
-  line-height: 1.25;
+  font-size: 11.5px;
+  line-height: 13px;
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
@@ -873,19 +917,19 @@ nav { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
 }
 
 .dashboard .ship-metrics {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 5px;
-  flex-shrink: 0;
+  justify-content: space-between;
+  gap: 2px;
 }
 
 .dashboard .ship-cond {
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 700;
   line-height: 1.2;
-  padding: 0 4px;
+  padding: 0 3px;
   border-radius: 4px;
-  min-width: 22px;
+  min-width: 17px;
   text-align: center;
 }
 
@@ -895,8 +939,8 @@ nav { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
 .dashboard .ship-cond.cond-exhausted { color: var(--exhausted); background: var(--exhausted-bg); }
 
 .dashboard .ship-hp {
-  font-size: 11.5px;
-  line-height: 1.25;
+  font-size: 11px;
+  line-height: 12px;
   white-space: nowrap;
   color: var(--muted);
 }
@@ -904,229 +948,12 @@ nav { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
 .dashboard .ship-cell.is-healing .ship-hp { color: var(--ink); }
 .dashboard .hp-heal-target { color: var(--ready); font-weight: 700; }
 
-.dashboard .hp-bar {
-  position: relative;
-  height: 2px;
-  width: 100%;
-  background: rgba(128, 128, 128, 0.22);
-  border-radius: 999px;
-  overflow: hidden;
-}
+.dashboard .ship-recovery-slot { display: flex; justify-content: flex-end; align-items: center; }
 
-.dashboard .hp-bar-proj {
-  position: absolute;
-  inset: 0 auto 0 0;
-  background: var(--ready);
-  opacity: 0.42;
-  border-radius: 999px;
-}
-
-.dashboard .hp-bar-now {
-  position: absolute;
-  inset: 0 auto 0 0;
-  background: var(--accent);
-  border-radius: 999px;
-  opacity: 0.78;
-}
-
-.dashboard .ship-cell.is-healing .hp-bar-now {
-  background: var(--warning);
-  opacity: 0.95;
-}
-
-/* 1139px以下: 上段アクティブ横4枚 + 下段 [艦隊 | ドック] (760pxポップアップ含む) */
-@media (max-width: 1139px) {
-  .dashboard .dash-app {
-    padding: 6px 10px 8px;
-    gap: 6px;
-  }
-  .dashboard .dash-topbar {
-    padding-bottom: 5px;
-    gap: 6px;
-  }
-  .dashboard .dash-topbar-left {
-    gap: 8px;
-  }
-  .dashboard .dash-topbar h1 {
-    font-size: 14.5px;
-    gap: 5px;
-  }
-  .dashboard .observe-status {
-    font-size: 11px;
-    gap: 5px;
-  }
-  .dashboard .dash-topbar-right {
-    gap: 6px;
-  }
-  .dashboard .dash-segmented button {
-    padding: 2px 7px;
-    font-size: 11px;
-  }
-  .dashboard .dash-actions {
-    gap: 4px;
-  }
-  .dashboard .dash-action-btn {
-    padding: 2px 7px;
-    font-size: 11px;
-    gap: 4px;
-  }
-  .dashboard .dash-workspace {
-    grid-template-columns: minmax(0, 1fr) 206px;
-    grid-template-areas:
-      "timers timers"
-      "fleets docks";
-    gap: 8px;
-  }
-  .dashboard .dash-card-header {
-    padding: 4px 8px;
-  }
-  .dashboard .dash-card-title {
-    font-size: 11px;
-  }
-  .dashboard .timer-list {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    grid-template-rows: auto;
-    padding: 5px;
-    gap: 5px;
-  }
-  .dashboard .timer-item {
-    padding: 4px 7px;
-    gap: 1px;
-  }
-  .dashboard .timer-target-name {
-    font-size: 11.5px;
-  }
-  .dashboard .timer-clock {
-    font-size: 12.5px;
-  }
-  .dashboard .timer-sub {
-    font-size: 10.5px;
-  }
-  .dashboard .pane-fleets {
-    gap: 5px;
-  }
-  .dashboard .fleet-card {
-    padding: 5px 8px;
-    gap: 4px;
-  }
-  .dashboard .fleet-head {
-    gap: 4px;
-  }
-  .dashboard .fleet-head-left {
-    gap: 4px;
-  }
-  .dashboard .fleet-head-right {
-    gap: 6px;
-  }
-  .dashboard .fleet-name {
-    font-size: 12px;
-  }
-  .dashboard .status-badge {
-    font-size: 10px;
-    padding: 0 5px;
-  }
-  .dashboard .fleet-mission,
-  .dashboard .ship-count {
-    font-size: 11px;
-  }
-  .dashboard .cond-readout {
-    font-size: 11.5px;
-    gap: 4px;
-  }
-  .dashboard .cond-targets-label {
-    font-size: 10.5px;
-  }
-  .dashboard .cond-pill {
-    padding: 1px 5px;
-    min-width: 22px;
-    font-size: 10.5px;
-  }
-  .dashboard .ship-grid {
-    gap: 3px;
-  }
-  .dashboard .ship-cell {
-    padding: 3px 6px 2px;
-    gap: 2px;
-  }
-  .dashboard .ship-cell.is-placeholder .ship-cell-top {
-    min-height: 14px;
-  }
-  .dashboard .skeleton-bar {
-    height: 9px;
-  }
-  .dashboard .skeleton-timer-sub {
-    height: 7px;
-  }
-  .dashboard .ship-grid:has(.ship-cell:nth-child(7)) .ship-cell {
-    padding: 3px 5px 2px;
-  }
-  .dashboard .ship-name {
-    font-size: 11.5px;
-  }
-  .dashboard .ship-cond {
-    font-size: 10px;
-    padding: 0 3px;
-    min-width: 20px;
-  }
-  .dashboard .ship-hp {
-    font-size: 11px;
-  }
-  .dashboard .dock-body {
-    padding: 5px 7px;
-    gap: 6px;
-  }
-  .dashboard .dock-group {
-    gap: 3px;
-  }
-  .dashboard .dock-group + .dock-group {
-    padding-top: 5px;
-  }
-  .dashboard .dock-list {
-    gap: 3px;
-  }
-  .dashboard .dock-row {
-    grid-template-columns: 18px auto minmax(0, 1fr) auto;
-    gap: 4px;
-    padding: 3px 6px;
-    font-size: 11px;
-  }
-  .dashboard .dock-state {
-    font-size: 10px;
-    padding: 0 4px;
-  }
-  .dashboard .dock-time {
-    font-size: 11.5px;
-  }
-}
-
-@media (max-width: 699px) {
-  .dashboard .dash-workspace {
-    grid-template-columns: 1fr;
-    grid-template-areas:
-      "timers"
-      "fleets"
-      "docks";
-  }
-  .dashboard .timer-list {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .dashboard .dock-row {
-    flex: 0 0 auto;
-  }
-  .dashboard .ship-grid,
-  .dashboard .ship-grid:has(.ship-cell:nth-child(7)) {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-@media (max-width: 520px) {
-  .dashboard .timer-list {
-    grid-template-columns: 1fr;
-  }
-  .dashboard .ship-grid,
-  .dashboard .ship-grid:has(.ship-cell:nth-child(7)) {
-    grid-template-columns: 1fr;
-  }
+.dashboard .ship-recovery-clock {
+  color: var(--ready);
+  font-size: 10px;
+  line-height: 10px;
 }
 
 .full-page { max-width: 1120px; margin-inline: auto; padding: 18px; }

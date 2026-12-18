@@ -1,7 +1,7 @@
 // ゲーム固有の状態復元・完了時刻計算は拡張だけで行う。
-import { emptyGame, applyGameObservation, targetFor, fatigueFor, akashiFor } from './recovery';
+import { emptyGame, applyGameObservation, targetFor, fatigueFor, akashiFor, anchorageCompletionGroups } from './recovery';
 import { defaultCalculationSettings } from './calculation-settings';
-import type { CentralTimer, TimerKind, TimerState, UpdateReason, RepairProgress } from '../contracts';
+import type { CentralTimer, RepairProgress, TimerKind, TimerState, UpdateReason } from '../contracts';
 import type { Activity, ApiData, CalculatedTimer, CalculationState, Observation } from './game';
 
 export const calculationState = (settings = defaultCalculationSettings(), registry: Record<string, Activity> = {}): CalculationState => ({ game: emptyGame(), timers: {}, settings, registry, newActivities: new Set<string>() });
@@ -14,7 +14,7 @@ const num = (o: Observation, key: string) => Number(o.request[key]);
 export function calculate(s: CalculationState, o: Observation, now = o.responseDate || o.observedAt) {
   s.newActivities = new Set();
   const wasReady = s.game.portReady;
-  const g = s.game, rows = applyGameObservation(g, o), at = o.responseDate;
+  const g = s.game, rows = applyGameObservation(g, o, now), at = o.responseDate;
   const shipName = (id?: number | null) => g.shipMasters[g.ships[id ?? 0]?.api_ship_id]?.api_name || (id ? `艦ID ${id}` : '');
   const missionName = (id?: number) => g.missionMasters[id ?? 0]?.api_name || (id ? `遠征ID ${id}` : '');
   const set = (kind: TimerKind, slot: number, state: TimerState, endAt: number | null, subjectId: number | null = null, name = '', newActivity = false) => updateTimer(s, {
@@ -49,17 +49,16 @@ export function calculate(s: CalculationState, o: Observation, now = o.responseD
     const id = num(o, field);
     if (id < 1 || id > 4 || !Number.isInteger(id)) continue;
     if (api === prefix + start || api === prefix + speed) {
-      const complete = api === prefix + speed || num(o, 'api_highspeed') === 1;
-      const subject = kind === 'repair' ? (num(o, 'api_ship_id') || s.timers[`${kind}:${id}`]?.subjectId) ?? null : null;
-      const repairMs = kind === 'repair' ? g.ships[subject ?? 0]?.api_ndock_time : null;
-      const endAt = !complete && at && positive(repairMs) ? at + repairMs : null;
+      const dock = g[kind][id];
+      const complete = dock?.api_state === (kind === 'repair' ? 0 : 3);
+      const subject = kind === 'repair' ? dock?.api_ship_id || null : null;
+      const endAt = !complete && positive(dock?.api_complete_time) ? dock.api_complete_time : null;
       set(kind, id, complete ? 'complete' : endAt ? 'active' : 'pending', endAt, subject, kind === 'repair' ? shipName(subject) : '', api === prefix + start);
-      if (kind === 'repair') g.repair[id] = { api_id: id, api_state: complete ? 0 : 1, api_ship_id: subject ?? undefined };
     }
     if (kind === 'build' && api === prefix + 'getship' && !Array.isArray(rows.build)) set(kind, id, 'empty', null);
   }
   if (wasReady && !g.portReady) for (const [key, value] of Object.entries(s.registry)) {
-    if (key.startsWith('fatigue:') || key.startsWith('akashi:')) value.restart = true;
+    if (key.startsWith('fatigue:')) value.restart = true;
   }
   recompute(s, now);
 
@@ -70,11 +69,15 @@ export function recompute(s: CalculationState, now: number, settingsOnly = false
     const f = fatigueFor(s.game, s.game.fleets[slot], targetFor(s.settings, slot));
     updateTimer(s, { id: `fatigue:${slot}`, kind: 'fatigue', slot, name: '疲労回復', subjectId: targetFor(s.settings, slot),
       startAt: f.detail?.startAt ?? null, ...f });
-    if (slot <= 2) {
-      const a = akashiFor(s.game, s.game.fleets[slot], now);
-      updateTimer(s, { id: `akashi:${slot}`, kind: 'akashi', slot, name: '泊地修理', subjectId: null,
-        startAt: a.detail?.startAt ?? null, ...a });
-    }
+  }
+  if (!settingsOnly) recomputeAnchorage(s, now);
+}
+
+export function recomputeAnchorage(s: CalculationState, now: number) {
+  for (let slot = 1; slot <= 4; slot++) {
+    const prediction = akashiFor(s.game, s.game.fleets[slot], now);
+    updateTimer(s, { id: `akashi:${slot}`, kind: 'akashi', slot, name: '泊地修理', subjectId: null,
+      startAt: prediction.detail.startAt ?? null, ...prediction });
   }
 }
 
@@ -82,12 +85,24 @@ async function fingerprint(value: unknown) {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(value)));
   return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
 }
+
+function anchorageEventText(ships: RepairProgress[], firstRecovery: boolean) {
+  const lines = ships.map(ship => {
+    const afterHp = firstRecovery ? ship.hp + ship.healedAt20 : ship.maxHp;
+    return { name: ship.name, hp: `: HP ${ship.hp}→${afterHp} (+${afterHp - ship.hp})` };
+  });
+  const available = 200 - (lines.length - 1) - lines.reduce((total, line) => total + line.hp.length, 0);
+  if (lines.reduce((total, line) => total + line.name.length, 0) <= available) {
+    return lines.map(line => line.name + line.hp).join('\n');
+  }
+  const limit = Math.max(1, Math.floor(available / lines.length));
+  return lines.map(({ name, hp }) => (name.length > limit ? `${name.slice(0, limit - 1)}…` : name) + hp).join('\n');
+}
 export async function timerUpdates(s: CalculationState, reason: UpdateReason = 'observation', onlyFatigue = false): Promise<CentralTimer[]> {
   const updates: CentralTimer[] = [];
   for (const t of Object.values(s.timers)) {
     if (onlyFatigue && t.kind !== 'fatigue') continue;
     const previous = s.registry[t.id];
-    // 回復時刻は再読取で基準が変わり得るため、活動識別には使わない。
     const active = t.state === 'active';
     const identity = await fingerprint([t.kind, t.slot, ['fatigue', 'akashi'].includes(t.kind) ? null : t.subjectId]);
     const startAt = (active && Number.isSafeInteger(t.startAt ?? t.detail?.startAt)) ? (t.startAt ?? t.detail?.startAt ?? null) : null;
@@ -95,22 +110,11 @@ export async function timerUpdates(s: CalculationState, reason: UpdateReason = '
     if (t.kind === 'akashi' && active && t.detail?.ships?.length) {
       const firstAt = t.detail?.firstAt ?? 0;
       const ships = t.detail.ships;
-      const text20 = ships.map(s => {
-        const afterHp = Math.min(s.maxHp, s.hp + (s.healedAt20 || 0));
-        return `${s.name}: HP ${s.hp}→${afterHp} (+${afterHp - s.hp})`;
-      }).join('\n');
-      rawEvents.push({ phase: 'start', endAt: firstAt, text: text20 });
+      rawEvents.push({ phase: 'start', endAt: firstAt, text: anchorageEventText(ships, true) });
 
-      const over20 = ships.filter(s => s.finishAt > firstAt).sort((a, b) => a.finishAt - b.finishAt);
-      const grouped = new Map<number, RepairProgress[]>();
-      for (const s of over20) {
-        if (!grouped.has(s.finishAt)) grouped.set(s.finishAt, []);
-        grouped.get(s.finishAt)?.push(s);
-      }
-      let step = 1;
-      for (const [finishTime, groupShips] of grouped.entries()) {
-        const text = groupShips.map(s => `${s.name}: HP ${s.hp}→${s.maxHp} (+${s.maxHp - s.hp})`).join('\n');
-        rawEvents.push({ phase: `repair_${step++}`, endAt: finishTime, text });
+      for (const [finishTime, groupShips] of anchorageCompletionGroups(ships, firstAt)) {
+        const groupId = await fingerprint(groupShips.map(ship => ship.id).sort((a, b) => a - b));
+        rawEvents.push({ phase: `repair_${groupId.slice(0, 16)}`, endAt: finishTime, text: anchorageEventText(groupShips, false) });
       }
     } else {
       rawEvents.push({ phase: 'complete', endAt: active ? t.endAt : null });
@@ -120,10 +124,11 @@ export async function timerUpdates(s: CalculationState, reason: UpdateReason = '
     const changedStart = active && ['akashi', 'fatigue'].includes(t.kind) && previous?.startAt != null && previous.startAt !== startAt;
     const changedSubject = previous?.identity && previous.identity !== identity && t.subjectId != null && !['fatigue', 'akashi'].includes(t.kind);
     const fresh = !previous || reason === 'observation' && (s.newActivities.has(t.id) || active && (previous.closed || previous.restart || changedSubject || changedEnd || changedStart));
-    const stableId = active && Number.isSafeInteger(t.endAt) ? `${t.kind}-${t.slot}-${t.endAt}` : crypto.randomUUID();
+    const activityAt = t.kind === 'akashi' ? startAt : t.endAt;
+    const stableId = active && activityAt !== null ? `${t.kind}-${t.slot}-${activityAt}` : crypto.randomUUID();
     const entry = fresh ? { activityId: stableId, closed: false, restart: false } : previous;
     if (active) {
-      if (Number.isSafeInteger(t.endAt)) entry.activityId = stableId;
+      if (activityAt !== null) entry.activityId = stableId;
       entry.identity = identity; entry.closed = false; entry.restart = false; entry.endAt = t.endAt; entry.startAt = startAt;
     }
     if (reason === 'observation' && ['complete', 'empty', 'cancelled'].includes(t.state)) { entry.closed = true; entry.endAt = null; }
