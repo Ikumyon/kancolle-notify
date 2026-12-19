@@ -34,6 +34,7 @@ const OVERLAY_CSS = `
   padding: 8px;
   display: grid;
   gap: 6px;
+  transform-origin: bottom right;
   color: #f4f7fc;
   background: linear-gradient(150deg, rgb(30 39 57 / 87%), rgb(14 20 33 / 89%));
   border: 1px solid rgb(226 234 250 / 24%);
@@ -192,6 +193,7 @@ interface BoxRect {
   top: number;
   width: number;
   height: number;
+  scale: number;
 }
 
 function computeDecisionAreaRect(): BoxRect | null {
@@ -205,18 +207,20 @@ function computeDecisionAreaRect(): BoxRect | null {
   const height = Math.max(150, Math.round(rect.height * 0.32));
   const marginX = Math.round(rect.width * 0.02);
   const marginY = Math.round(rect.height * 0.02);
+  const scale = Math.max(1.5, Math.min(2.0, (rect.width / 1200) * 1.5));
 
   return {
     left: Math.round(rect.right - width - marginX),
     top: Math.round(rect.bottom - height - marginY),
     width,
     height,
+    scale,
   };
 }
 
 function DismissSlider() {
   const railRef = useRef<HTMLDivElement>(null);
-  const drag = useRef<{ pointerId: number; startX: number; distance: number } | null>(null);
+  const drag = useRef<{ pointerId: number; startX: number; distance: number; scale: number } | null>(null);
   const [pending, setPending] = useState(false);
 
   function start(event: PointerEvent<HTMLButtonElement>) {
@@ -227,7 +231,8 @@ function DismissSlider() {
     const distance = rail.clientWidth - thumb.offsetWidth - 2 * thumb.offsetLeft;
     if (distance <= 0) return;
 
-    drag.current = { pointerId: event.pointerId, startX: event.clientX, distance };
+    const scale = rail.clientWidth > 0 ? rail.getBoundingClientRect().width / rail.clientWidth : 1;
+    drag.current = { pointerId: event.pointerId, startX: event.clientX, distance, scale };
     rail.classList.add('is-dragging');
     thumb.setPointerCapture(event.pointerId);
   }
@@ -236,7 +241,8 @@ function DismissSlider() {
     const active = drag.current;
     if (!active || active.pointerId !== event.pointerId) return;
 
-    const travel = Math.max(0, Math.min(active.distance, event.clientX - active.startX));
+    const deltaX = (event.clientX - active.startX) / active.scale;
+    const travel = Math.max(0, Math.min(active.distance, deltaX));
     railRef.current?.style.setProperty('--travel', `${travel}px`);
   }
 
@@ -254,7 +260,8 @@ function DismissSlider() {
     if (!active || active.pointerId !== event.pointerId || !rail) return;
 
     const { top, bottom } = rail.getBoundingClientRect();
-    if (event.clientX - active.startX < active.distance || event.clientY < top - 12 || event.clientY > bottom + 12) {
+    const deltaX = (event.clientX - active.startX) / active.scale;
+    if (deltaX < active.distance || event.clientY < top - 12 || event.clientY > bottom + 12) {
       cancel(event);
       return;
     }
@@ -326,7 +333,8 @@ function FdiOverlayApp() {
       }}
     >
       <section className="fdi-card" role="dialog"
-        aria-label={fdi.screen === 'expedition' ? '遠征ガード' : '出撃ガード'}>
+        aria-label={fdi.screen === 'expedition' ? '遠征ガード' : '出撃ガード'}
+        style={{ transform: `scale(${boxRect.scale})` }}>
         <ul className="fdi-list">
           {fdi.alerts.map((alert) => (
             <li key={alert.deckId} className="reason">
