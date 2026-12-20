@@ -1,0 +1,23 @@
+{
+  "name": "@kancolle-notify/extension",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "wxt prepare && tsc --noEmit"
+  },
+  "dependencies": {
+    "@kancolle-notify/contract": "workspace:*",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "valibot": "^1.0.0"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.0.312",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@wxt-dev/module-react": "^1.1.3",
+    "typescript": "^5.8.0",
+    "wxt": "^0.19.29"
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "name": "@kancolle-notify/server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@kancolle-notify/contract": "workspace:*",
+    "hono": "^4.7.0",
+    "valibot": "^1.0.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250310.0",
+    "typescript": "^5.8.0"
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "name": "kancolle-notify",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-09-09",
+  "triggers": {
+    "crons": []
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "OWNER_DO",
+        "class_name": "OwnerDurableObject"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["OwnerDurableObject"]
+    }
+  ],
+  "observability": {
+    "enabled": false
+  }
+}

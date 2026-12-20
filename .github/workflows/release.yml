@@ -1,0 +1,128 @@
+name: Release
+on:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build-ts:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      server_hash: ${{ steps.meta.outputs.server_hash }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Compute release version and server hash
+        id: meta
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          SERVER_HASH="$(node scripts/compute-server-hash.mjs)"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "server_hash=$SERVER_HASH" >> "$GITHUB_OUTPUT"
+      - name: Build UIs and Extension
+        run: |
+          mkdir -p dist
+          pnpm --filter @kancolle-notify/desktop-ui exec vite build
+          node scripts/inline-vite-html.mjs apps/desktop-ui/dist dist/desktop-ui.html
+          pnpm --filter @kancolle-notify/setup-ui exec vite build
+          node scripts/inline-vite-html.mjs apps/setup-ui/dist dist/setup-ui.html
+          pnpm --filter @kancolle-notify/extension exec wxt zip
+          cp extension/*.zip dist/extension.zip
+      - name: Bundle Cloudflare Worker
+        run: |
+          npx --yes esbuild apps/server/src/index.ts \
+            --bundle \
+            --format=esm \
+            --platform=browser \
+            --external:cloudflare:workers \
+            --define:__SERVER_VERSION__="\"${{ steps.meta.outputs.version }}\"" \
+            --define:__SERVER_HASH__="\"${{ steps.meta.outputs.server_hash }}\"" \
+            --outfile=dist/server-worker.js
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ts-artifacts
+          path: |
+            dist/desktop-ui.html
+            dist/setup-ui.html
+            dist/extension.zip
+            dist/server-worker.js
+
+  build-rust:
+    needs: build-ts
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            ext: .exe
+            out_name: kancolle-setup-windows-x64.exe
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            ext: ""
+            out_name: kancolle-setup-linux-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: ts-artifacts
+          path: dist
+      - name: Build daemon and gui-launcher
+        shell: bash
+        run: |
+          cp dist/desktop-ui.html crates/daemon/assets/index.html
+          cargo build --release -p kancolle-daemon -p kancolle-gui --target ${{ matrix.target }}
+      - name: Package embedded setup bundle
+        shell: bash
+        run: |
+          mkdir -p crates/setup/assets/bundle
+          cp dist/setup-ui.html crates/setup/assets/index.html
+          cp dist/extension.zip crates/setup/assets/bundle/extension.zip
+          cp dist/server-worker.js crates/setup/assets/bundle/server-worker.js
+          mkdir -p staging_desktop
+          cp "target/${{ matrix.target }}/release/kancolle-daemon${{ matrix.ext }}" staging_desktop/
+          cp "target/${{ matrix.target }}/release/kancolle-gui${{ matrix.ext }}" staging_desktop/
+          if command -v zip >/dev/null 2>&1; then
+            (cd staging_desktop && zip -r ../crates/setup/assets/bundle/desktop.zip .)
+          else
+            powershell -Command "Compress-Archive -Path staging_desktop/* -DestinationPath crates/setup/assets/bundle/desktop.zip -Force"
+          fi
+      - name: Build all-in-one setup binary
+        shell: bash
+        env:
+          KANCOLLE_RELEASE_VERSION: ${{ needs.build-ts.outputs.version }}
+          KANCOLLE_SERVER_HASH: ${{ needs.build-ts.outputs.server_hash }}
+        run: |
+          cargo build --release -p kancolle-setup --target ${{ matrix.target }}
+          mkdir -p release_out
+          cp "target/${{ matrix.target }}/release/kancolle-setup${{ matrix.ext }}" "release_out/${{ matrix.out_name }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: setup-${{ matrix.target }}
+          path: release_out/${{ matrix.out_name }}
+
+  publish:
+    needs: build-rust
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: setup-*
+          path: release_assets
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release_assets/kancolle-setup-windows-x64.exe
+            release_assets/kancolle-setup-linux-x64
