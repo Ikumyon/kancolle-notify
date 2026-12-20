@@ -1,8 +1,10 @@
-name: Release
+name: Build & Release
 on:
   push:
+    branches: [main]
     tags:
       - 'v*'
+  pull_request:
 
 jobs:
   build-ts:
@@ -18,10 +20,15 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
       - name: Compute release version and server hash
         id: meta
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="0.0.0-ci.${GITHUB_SHA::7}"
+          fi
           SERVER_HASH="$(node scripts/compute-server-hash.mjs)"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "server_hash=$SERVER_HASH" >> "$GITHUB_OUTPUT"
@@ -36,14 +43,14 @@ jobs:
           cp extension/*.zip dist/extension.zip
       - name: Bundle Cloudflare Worker
         run: |
-          npx --yes esbuild apps/server/src/index.ts \
+          pnpm --filter @kancolle-notify/server exec esbuild src/index.ts \
             --bundle \
             --format=esm \
             --platform=browser \
             --external:cloudflare:workers \
             --define:__SERVER_VERSION__="\"${{ steps.meta.outputs.version }}\"" \
             --define:__SERVER_HASH__="\"${{ steps.meta.outputs.server_hash }}\"" \
-            --outfile=dist/server-worker.js
+            --outfile=../../dist/server-worker.js
       - uses: actions/upload-artifact@v4
         with:
           name: ts-artifacts
@@ -112,6 +119,7 @@ jobs:
 
   publish:
     needs: build-rust
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
