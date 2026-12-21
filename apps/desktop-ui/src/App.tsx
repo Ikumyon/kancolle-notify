@@ -99,7 +99,10 @@ export function App() {
         {groups.map(group => <div key={group.label}>
           {group.label && <div className="group-label">{group.label}</div>}
           {group.pages.map(key => <button key={key} aria-current={page === key ? 'page' : undefined}
-            onClick={() => navigate(key)}><Icon name={key} />{screens[key]}</button>)}
+            onClick={() => navigate(key)}><Icon name={key} />{screens[key]}
+            {key === 'diagnostics' && state?.daemon.wsParseError &&
+              <span className="parse-count" aria-label="WebSocket 解析失敗">{state.daemon.wsParseError.count}件</span>}
+          </button>)}
         </div>)}
       </nav>
       <div className="side-status">

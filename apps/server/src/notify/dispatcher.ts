@@ -1,4 +1,4 @@
-import type { CentralTimer, WsNotificationMessage } from '@kancolle-notify/contract';
+import type { WsNotificationMessage } from '@kancolle-notify/contract';
 import {
   buildDesktopNotificationContent,
   buildDiscordEmbedPayload,
@@ -35,17 +35,11 @@ export async function dispatchDueDeliveries(
 
   for (const row of dueRows) {
     const rawTimer = repo.getTimer(row.timerId);
-    const baseTimer: CentralTimer = rawTimer ?? {
-      id: row.timerId,
-      kind: row.kind,
-      slot: row.slot,
-      name: row.name,
-      state: 'active',
-      startAt: null,
-      endAt: row.eventEndAt,
-      events: [{ id: row.eventId, phase: row.phase, endAt: row.eventEndAt }],
-    };
-    const maskedTimer = maskTimerForPublic(baseTimer, settings);
+    if (!rawTimer) {
+      repo.markDeliveryFailed(row.id, row.attempts + 1, '通知対象のタイマーを確認できません。');
+      continue;
+    }
+    const maskedTimer = maskTimerForPublic(rawTimer, settings);
 
     const formatInput: DeliveryFormatInput = {
       timer: maskedTimer,

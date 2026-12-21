@@ -12,8 +12,8 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::stream::{self, Stream};
 use kancolle_protocol::{
-    negotiate_protocol_version, HealthResponse, CLOUD_HTTP_VERSION, CLOUD_WS_VERSION,
-    PROTOCOL_HEADER,
+    negotiate_protocol_version, DeviceJoinRequest, DeviceJoinResponse, HealthResponse,
+    CLOUD_HTTP_VERSION, CLOUD_WS_VERSION, PROTOCOL_HEADER,
 };
 use rand::Rng;
 use reqwest::Client;
@@ -451,6 +451,16 @@ pub fn build_setup_router(state: SetupAppState) -> Router {
                 let server_url = b["serverUrl"].as_str().unwrap_or("").trim_end_matches('/');
                 let code = b["inviteCode"].as_str().unwrap_or("");
                 let device_name = b["deviceName"].as_str().unwrap_or("PC");
+                let request = match DeviceJoinRequest::new(code, device_name) {
+                    Ok(request) => request,
+                    Err(error) => {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Json(serde_json::json!({ "error": error })),
+                        )
+                            .into_response();
+                    }
+                };
                 let target_dir = PathBuf::from(
                     b["targetDir"]
                         .as_str()
@@ -480,7 +490,7 @@ pub fn build_setup_router(state: SetupAppState) -> Router {
                     .http_client
                     .post(format!("{server_url}/api/v1/devices/join"))
                     .header(PROTOCOL_HEADER, CLOUD_HTTP_VERSION.to_string())
-                    .json(&serde_json::json!({ "code": code, "deviceName": device_name }))
+                    .json(&request)
                     .send()
                     .await;
                 let Ok(res) = join_res else {
@@ -490,15 +500,22 @@ pub fn build_setup_router(state: SetupAppState) -> Router {
                     )
                         .into_response();
                 };
-                let body: Value = res.json().await.unwrap_or(Value::Null);
-                let Some(device_id) = body["deviceId"].as_str() else {
+                if !res.status().is_success() {
                     return (
                         StatusCode::CONFLICT,
                         Json(serde_json::json!({ "error": "招待コードが無効です" })),
                     )
                         .into_response();
                 };
-                let device_token = body["deviceToken"].as_str().unwrap_or("");
+                let Ok(DeviceJoinResponse { device_id, device_token }) =
+                    res.json::<DeviceJoinResponse>().await
+                else {
+                    return (
+                        StatusCode::BAD_GATEWAY,
+                        Json(serde_json::json!({ "error": "端末登録の応答が不正です。招待コードは使用済みの可能性があります。" })),
+                    )
+                        .into_response();
+                };
 
                 let with_ext = preset == "both" || preset == "play_only";
                 let with_desktop = preset == "both" || preset == "notify_only";
@@ -519,8 +536,8 @@ pub fn build_setup_router(state: SetupAppState) -> Router {
                 if let Err(e) = write_portable_configs(
                     &target_dir,
                     server_url,
-                    device_id,
-                    device_token,
+                    &device_id,
+                    &device_token,
                     with_ext,
                 ) {
                     return (

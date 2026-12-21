@@ -21,6 +21,9 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Rust と TypeScript の通信契約を検証
+        run: cargo test --locked -p kancolle-protocol --test wire
       - name: Compute release version and server hash
         id: meta
         run: |

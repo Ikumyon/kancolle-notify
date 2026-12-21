@@ -417,6 +417,7 @@ async fn save_and_reconnect(
         st.connected = false;
         st.last_error = None;
         st.snapshot = None;
+        st.ws_parse_error = None;
     }
     state.reconnect_tx.send_modify(|v| *v = v.wrapping_add(1));
     let _ = state.events_tx.send("config".to_string());

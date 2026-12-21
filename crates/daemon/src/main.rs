@@ -70,6 +70,7 @@ async fn main() {
                 mode,
                 pid,
                 last_error: None,
+                ws_parse_error: None,
                 snapshot: None,
             }));
             let (events_tx, _) = broadcast::channel(64);

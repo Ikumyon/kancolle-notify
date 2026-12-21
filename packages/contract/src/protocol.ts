@@ -16,7 +16,10 @@ export type ProtocolName = v.InferOutput<typeof ProtocolNameSchema>;
 export const ComponentIdSchema = v.picklist(COMPONENT_IDS);
 export type ComponentId = v.InferOutput<typeof ComponentIdSchema>;
 
-export const ProtocolVersionListSchema = v.array(v.pipe(v.number(), v.integer(), v.minValue(1)));
+const MAX_PROTOCOL_VERSION = 0xffff_ffff;
+export const ProtocolVersionListSchema = v.array(
+  v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(MAX_PROTOCOL_VERSION)),
+);
 
 export const HealthResponseSchema = v.object({
   serverVersion: v.pipe(v.string(), v.minLength(1)),
@@ -35,7 +38,7 @@ export function negotiateProtocolVersion(
 ): number | null {
   let maxMatch: number | null = null;
   for (const ver of supportedA) {
-    if (Number.isInteger(ver) && ver >= 1 && supportedB.includes(ver)) {
+    if (Number.isInteger(ver) && ver >= 1 && ver <= MAX_PROTOCOL_VERSION && supportedB.includes(ver)) {
       if (maxMatch === null || ver > maxMatch) {
         maxMatch = ver;
       }

@@ -1,4 +1,8 @@
 import {
+  CentralTimerSchema,
+  DiagnosticsStateSchema,
+  HistoryEntrySchema,
+  SettingsSchema,
   DEFAULT_SETTINGS,
   NOTIFICATION_HISTORY_LIMIT,
   type CentralTimer,
@@ -9,10 +13,19 @@ import {
   type Settings,
   type TimerKind,
 } from '@kancolle-notify/contract';
+import * as v from 'valibot';
 import { computeDueAt, computeTimerNotifyAt, isCategoryEnabled } from '../domain/timer.ts';
 
 const HISTORY_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const RECENT_HISTORY = 'FROM history WHERE occurred_at >= ? ORDER BY occurred_at DESC, rowid DESC LIMIT ?';
+
+function decodeJson(raw: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+}
 
 export type DeliveryProvider = 'discord' | 'telegram' | 'desktop';
 export type DeliveryStatus = 'pending' | 'sent' | 'failed' | 'cancelled';
@@ -151,14 +164,24 @@ export class ServerRepository {
 
   getSettings(): Settings {
     const raw = this.getMeta('settings');
-    if (!raw) {
-      return DEFAULT_SETTINGS;
+    if (raw === null) return DEFAULT_SETTINGS;
+    const result = v.safeParse(SettingsSchema, decodeJson(raw));
+    if (!result.success) {
+      // 破損時に既定値で通知を再有効化したり、部分更新で設定を上書きしたりしない。
+      this.reportInvalid('settings');
+      throw new Error('保存済みの通知設定が不正です。');
     }
-    try {
-      return JSON.parse(raw) as Settings;
-    } catch {
-      return DEFAULT_SETTINGS;
-    }
+    return result.output;
+  }
+
+  private readonly lastInvalidLog = new Map<string, number>();
+
+  private reportInvalid(source: 'settings' | 'diagnostics' | 'timers' | 'history'): void {
+    const now = Date.now();
+    const previous = this.lastInvalidLog.get(source);
+    if (previous !== undefined && now - previous < 60_000) return;
+    this.appendDiagLog('error', 'storage:' + source, '保存データの形式が不正です。', now);
+    this.lastInvalidLog.set(source, now);
   }
 
   saveSettings(settings: Settings): void {
@@ -167,37 +190,40 @@ export class ServerRepository {
 
   getDiagnostics(now: number): DiagnosticsState {
     const raw = this.getMeta('diagnostics');
-    if (!raw) {
-      return { enabled: false, expiresAt: null };
+    const disabled = { enabled: false, expiresAt: null };
+    if (raw === null) return disabled;
+    const result = v.safeParse(DiagnosticsStateSchema, decodeJson(raw));
+    if (!result.success) {
+      this.reportInvalid('diagnostics');
+      return disabled;
     }
-    try {
-      const parsed = JSON.parse(raw) as DiagnosticsState;
-      if (parsed.enabled && parsed.expiresAt !== null && parsed.expiresAt <= now) {
-        const reset: DiagnosticsState = { enabled: false, expiresAt: null };
-        this.saveDiagnostics(reset);
-        return reset;
-      }
-      return parsed;
-    } catch {
-      return { enabled: false, expiresAt: null };
+    const parsed = result.output;
+    if (parsed.enabled && parsed.expiresAt !== null && parsed.expiresAt <= now) {
+      this.saveDiagnostics(disabled);
+      return disabled;
     }
+    return parsed;
   }
 
   saveDiagnostics(state: DiagnosticsState): void {
     this.setMeta('diagnostics', JSON.stringify(state));
   }
 
+  private readTimer(id: string, raw: string): CentralTimer | null {
+    const result = v.safeParse(CentralTimerSchema, decodeJson(raw));
+    if (result.success && result.output.id === id) return result.output;
+    this.reportInvalid('timers');
+    return null;
+  }
+
   listTimers(): CentralTimer[] {
     const rows = this.sql
-      .exec<{ data_json: string }>('SELECT data_json FROM timers ORDER BY updated_at ASC')
+      .exec<{ id: string; data_json: string }>('SELECT id, data_json FROM timers ORDER BY updated_at ASC')
       .toArray();
     const result: CentralTimer[] = [];
     for (const row of rows) {
-      try {
-        result.push(JSON.parse(row.data_json) as CentralTimer);
-      } catch {
-        // skip corrupted row
-      }
+      const timer = this.readTimer(row.id, row.data_json);
+      if (timer) result.push(timer);
     }
     return result;
   }
@@ -209,11 +235,7 @@ export class ServerRepository {
     if (!rows[0]) {
       return null;
     }
-    try {
-      return JSON.parse(rows[0].data_json) as CentralTimer;
-    } catch {
-      return null;
-    }
+    return this.readTimer(id, rows[0].data_json);
   }
 
   upsertTimer(timer: CentralTimer): boolean {
@@ -499,14 +521,20 @@ export class ServerRepository {
         channels_json: string;
       }>(`SELECT * ${RECENT_HISTORY}`, now - HISTORY_RETENTION_MS, NOTIFICATION_HISTORY_LIMIT)
       .toArray();
-    return rows.map((r) => ({
-      id: r.id,
-      kind: r.kind,
-      title: r.title,
-      body: r.body,
-      occurredAt: r.occurred_at,
-      channels: JSON.parse(r.channels_json) as string[],
-    }));
+    const history: HistoryEntry[] = [];
+    for (const r of rows) {
+      const parsed = v.safeParse(HistoryEntrySchema, {
+        id: r.id,
+        kind: r.kind,
+        title: r.title,
+        body: r.body,
+        occurredAt: r.occurred_at,
+        channels: decodeJson(r.channels_json),
+      });
+      if (parsed.success) history.push(parsed.output);
+      else this.reportInvalid('history');
+    }
+    return history;
   }
 
   findDeviceByTokenHash(tokenHash: string): DeviceInfo | null {

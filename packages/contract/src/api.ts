@@ -75,8 +75,8 @@ export const DeviceJoinRequestSchema = v.object({
 export type DeviceJoinRequest = v.InferOutput<typeof DeviceJoinRequestSchema>;
 
 export const DeviceJoinResponseSchema = v.object({
-  deviceId: v.pipe(v.string(), v.minLength(1)),
-  deviceToken: v.pipe(v.string(), v.minLength(1)),
+  deviceId: v.pipe(v.string(), v.check((id) => id.trim().length > 0 && !/\p{Cc}/u.test(id))),
+  deviceToken: v.pipe(v.string(), v.minLength(16), v.maxLength(256), v.regex(/^[!-~]+$/)),
 });
 export type DeviceJoinResponse = v.InferOutput<typeof DeviceJoinResponseSchema>;
 

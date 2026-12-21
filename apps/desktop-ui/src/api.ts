@@ -1,9 +1,9 @@
 import type {
-  CentralTimer,
   DeviceJoinRequest,
   DeviceListResponse,
   DiagnosticsLogsResponse,
   DiagnosticsState,
+  WsSnapshotMessage,
   InviteCreateResponse,
   LocalConfig,
   Settings,
@@ -24,13 +24,12 @@ export interface LocalStateResponse {
     mode: 'daemon' | 'temporary';
     pid: number;
     lastError: string | null;
-    snapshot: {
-      revision: number;
-      now: number;
-      settings: Settings;
-      timers: CentralTimer[];
-      diagnostics: DiagnosticsState;
+    wsParseError: {
+      count: number;
+      occurredAt: number;
+      reason: string;
     } | null;
+    snapshot: Omit<WsSnapshotMessage, 'type'> | null;
   };
   config: LocalConfig;
   autostart: AutostartStatus;

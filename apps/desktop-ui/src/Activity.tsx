@@ -81,7 +81,7 @@ export function Activity(props: ActivityProps) {
 }
 
 function ActivitySession({ page, state, nowMs, revision, showInfo, showError, reload }: ActivityProps) {
-  const { connected, lastError, snapshot } = state.daemon;
+  const { connected, lastError, snapshot, wsParseError } = state.daemon;
   const [data, setData] = useState<ActivityData | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -169,8 +169,16 @@ function ActivitySession({ page, state, nowMs, revision, showInfo, showError, re
         <section className="stack">
           <h2>デーモンの状態</h2>
           <div className={lastError ? 'alert alert-error' : 'muted'}>
-            {lastError ? '直近のエラー　' + lastError : 'エラーはありません。'}
+            {lastError ? '直近の接続エラー　' + lastError : '接続エラーはありません。'}
           </div>
+          {wsParseError && (
+            <div role="status" className="alert alert-error">
+              <strong>WebSocket 解析失敗（{wsParseError.count}件）</strong>
+              <p>直近の発生　{dateTime.format(wsParseError.occurredAt)}</p>
+              <p>{wsParseError.reason} 該当メッセージを破棄しました。</p>
+              <p>繰り返す場合はサーバーとデーモンのバージョンを確認してください。</p>
+            </div>
+          )}
           <div className="activity-line">
             <div>
               <h3>クラウド診断</h3>

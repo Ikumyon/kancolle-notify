@@ -1,7 +1,15 @@
-use serde::{Deserialize, Serialize};
+use serde::{de::Error, Deserialize, Deserializer, Serialize};
 use std::collections::BTreeMap;
+use std::num::{NonZeroU16, NonZeroU32};
 #[cfg(target_os = "linux")]
 use std::path::Path;
+
+mod snapshot;
+pub use snapshot::*;
+mod ws;
+pub use ws::{DaemonWsMessage, ServerWsMessage};
+mod join;
+pub use join::{DeviceJoinRequest, DeviceJoinResponse};
 
 pub const CLOUD_HTTP_VERSION: u32 = 1;
 pub const CLOUD_WS_VERSION: u32 = 1;
@@ -14,7 +22,7 @@ pub fn negotiate_protocol_version(supported_a: &[u32], supported_b: &[u32]) -> O
     supported_a
         .iter()
         .copied()
-        .filter(|ver| supported_b.contains(ver))
+        .filter(|ver| *ver != 0 && supported_b.contains(ver))
         .max()
 }
 
@@ -47,22 +55,64 @@ pub struct LocalConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeState {
+    #[serde(deserialize_with = "positive_pid")]
     pub pid: u32,
+    #[serde(deserialize_with = "positive_port")]
     pub port: u16,
+    #[serde(deserialize_with = "nonempty_string")]
     pub token: String,
+    #[serde(deserialize_with = "runtime_mode")]
     pub mode: String,
+}
+
+fn positive_pid<'de, D: Deserializer<'de>>(de: D) -> Result<u32, D::Error> {
+    NonZeroU32::deserialize(de).map(NonZeroU32::get)
+}
+
+fn positive_port<'de, D: Deserializer<'de>>(de: D) -> Result<u16, D::Error> {
+    NonZeroU16::deserialize(de).map(NonZeroU16::get)
+}
+
+fn nonempty_string<'de, D: Deserializer<'de>>(de: D) -> Result<String, D::Error> {
+    let value = String::deserialize(de)?;
+    if value.is_empty() {
+        return Err(D::Error::custom("空の文字列は指定できません"));
+    }
+    Ok(value)
+}
+
+fn runtime_mode<'de, D: Deserializer<'de>>(de: D) -> Result<String, D::Error> {
+    let value = String::deserialize(de)?;
+    match value.as_str() {
+        "daemon" | "temporary" => Ok(value),
+        _ => Err(D::Error::custom(
+            "起動モードは daemon または temporary です",
+        )),
+    }
+}
+
+fn protocol_versions<'de, D: Deserializer<'de>>(de: D) -> Result<Vec<u32>, D::Error> {
+    let versions = Vec::<u32>::deserialize(de)?;
+    if versions.contains(&0) {
+        return Err(D::Error::custom("プロトコルバージョンは正の整数です"));
+    }
+    Ok(versions)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HealthProtocols {
+    #[serde(deserialize_with = "protocol_versions")]
     pub cloud_http: Vec<u32>,
+    #[serde(deserialize_with = "protocol_versions")]
     pub cloud_ws: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HealthResponse {
+    #[serde(deserialize_with = "nonempty_string")]
     pub server_version: String,
+    #[serde(deserialize_with = "nonempty_string")]
     pub server_hash: String,
     pub protocols: HealthProtocols,
 }

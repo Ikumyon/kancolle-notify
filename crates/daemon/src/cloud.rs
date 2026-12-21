@@ -1,7 +1,9 @@
 use crate::config::{load_config, validate_device_token, LocalConfig};
 use crate::platform::send_notification;
 use futures_util::{SinkExt, StreamExt};
-use kancolle_protocol::{CLOUD_HTTP_VERSION, PROTOCOL_HEADER};
+use kancolle_protocol::{
+    DaemonWsMessage, ServerWsMessage, Snapshot, CLOUD_HTTP_VERSION, PROTOCOL_HEADER,
+};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -22,56 +24,54 @@ pub struct DaemonSharedState {
     pub mode: String,
     pub pid: u32,
     pub last_error: Option<String>,
-    pub snapshot: Option<Value>,
+    pub snapshot: Option<Snapshot>,
+    pub ws_parse_error: Option<WsParseError>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WsParseError {
+    count: u64,
+    occurred_at: u64,
+    reason: String,
+}
+
+// 受信本文や serde のエラー原文には通知内容などが含まれ得る。
+fn parse_failure(text: &str, error: &serde_json::Error) -> String {
+    #[derive(Deserialize)]
+    struct Header<'a> {
+        #[serde(rename = "type")]
+        kind: &'a str,
+    }
+    match error.classify() {
+        serde_json::error::Category::Data => {
+            let kind = match serde_json::from_str::<Header>(text).map(|h| h.kind) {
+                Ok("snapshot") => "全体データ",
+                Ok("timers_updated") => "タイマー更新",
+                Ok("settings_updated") => "設定更新",
+                Ok("diagnostics_updated") => "診断状態の更新",
+                Ok("notification") => "通知",
+                Ok("ping") => "接続確認",
+                Ok(_) => return "未対応のメッセージ種別です。".to_owned(),
+                Err(_) => return "メッセージ種別を読み取れません。".to_owned(),
+            };
+            format!("{kind}の必須項目または値の型が一致しません。")
+        }
+        serde_json::error::Category::Eof => "JSON が途中で途切れています。".to_owned(),
+        _ => format!("JSON の形式が不正です（{}行{}列）。", error.line(), error.column()),
+    }
 }
 
 pub type SharedState = Arc<RwLock<DaemonSharedState>>;
-
-#[derive(Debug, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-enum ServerWsMessage {
-    Snapshot {
-        revision: u64,
-        now: u64,
-        settings: Value,
-        timers: Value,
-        diagnostics: Value,
-    },
-    Notification {
-        kind: String,
-        title: String,
-        body: String,
-        #[serde(rename = "soundKind")]
-        sound_kind: String,
-        #[serde(rename = "occurredAt")]
-        _occurred_at: u64,
-    },
-    TimersUpdated {
-        revision: u64,
-        timers: Value,
-    },
-    SettingsUpdated {
-        settings: Value,
-    },
-    DiagnosticsUpdated {
-        diagnostics: Value,
-    },
-    Ping {
-        now: u64,
-    },
-}
 
 pub async fn join_device(
     server_url: &str,
     device_name: &str,
     code: &str,
 ) -> Result<(String, String), String> {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct JoinedDevice {
-        device_id: String,
-        device_token: String,
-    }
+    use kancolle_protocol::{DeviceJoinRequest, DeviceJoinResponse};
+
+    let request = DeviceJoinRequest::new(code, device_name)?;
 
     // 招待コードは一度しか使えないため、転送も自動再送もしない。
     let client = Client::builder()
@@ -84,7 +84,7 @@ pub async fn join_device(
     let response = client
         .post(url)
         .header(PROTOCOL_HEADER, CLOUD_HTTP_VERSION.to_string())
-        .json(&serde_json::json!({ "deviceName": device_name, "code": code }))
+        .json(&request)
         .send()
         .await
         .map_err(|_| {
@@ -111,16 +111,9 @@ pub async fn join_device(
     const INVALID_RESPONSE: &str =
         "端末登録の応答が不正です。招待コードは使用済みの可能性があります。";
     let device = response
-        .json::<JoinedDevice>()
+        .json::<DeviceJoinResponse>()
         .await
         .map_err(|_| INVALID_RESPONSE)?;
-    if device.device_id.trim().is_empty()
-        || device.device_id.chars().any(char::is_control)
-        || validate_device_token(&device.device_token).is_err()
-        || !device.device_token.bytes().all(|b| b.is_ascii_graphic())
-    {
-        return Err(INVALID_RESPONSE.to_owned());
-    }
     Ok((device.device_id, device.device_token))
 }
 
@@ -256,77 +249,80 @@ pub async fn run_ws_loop(
                             };
                             match msg_res {
                                 Ok(Message::Text(text)) => {
-                                    if let Ok(parsed) = serde_json::from_str::<ServerWsMessage>(&text) {
-                                        match parsed {
-                                            ServerWsMessage::Snapshot {
-                                                revision,
-                                                now,
-                                                settings,
-                                                timers,
-                                                diagnostics,
-                                            } => {
-                                                let mut st = shared.write().await;
-                                                st.snapshot = Some(serde_json::json!({
-                                                    "revision": revision,
-                                                    "now": now,
-                                                    "settings": settings,
-                                                    "timers": timers,
-                                                    "diagnostics": diagnostics,
-                                                }));
-                                                let _ = events_tx.send("snapshot".to_string());
+                                    let parsed = match serde_json::from_str::<ServerWsMessage>(&text) {
+                                        Ok(message) => message,
+                                        Err(error) => {
+                                            let reason = parse_failure(&text, &error);
+                                            let mut st = shared.write().await;
+                                            let count = st.ws_parse_error.as_ref().map_or(1, |e| e.count.saturating_add(1));
+                                            st.ws_parse_error = Some(WsParseError {
+                                                count,
+                                                occurred_at: std::time::SystemTime::now()
+                                                    .duration_since(std::time::UNIX_EPOCH)
+                                                    .unwrap_or_default().as_millis() as u64,
+                                                reason,
+                                            });
+                                            let _ = events_tx.send("state".to_string());
+                                            continue;
+                                        }
+                                    };
+                                    match parsed {
+                                        ServerWsMessage::Snapshot(snapshot) => {
+                                            shared.write().await.snapshot = Some(snapshot);
+                                            let _ = events_tx.send("snapshot".to_string());
+                                        }
+                                        ServerWsMessage::TimersUpdated { revision, timers } => {
+                                            let mut st = shared.write().await;
+                                            if let Some(snap) = st.snapshot.as_mut() {
+                                                snap.revision = revision;
+                                                snap.timers = timers;
                                             }
-                                            ServerWsMessage::TimersUpdated { revision, timers } => {
-                                                let mut st = shared.write().await;
-                                                if let Some(snap) = st.snapshot.as_mut() {
-                                                    snap["revision"] = Value::from(revision);
-                                                    snap["timers"] = timers;
-                                                }
-                                                let _ = events_tx.send("timers".to_string());
+                                            let _ = events_tx.send("timers".to_string());
+                                        }
+                                        ServerWsMessage::SettingsUpdated { settings } => {
+                                            let mut st = shared.write().await;
+                                            if let Some(snap) = st.snapshot.as_mut() {
+                                                snap.settings = settings;
                                             }
-                                            ServerWsMessage::SettingsUpdated { settings } => {
-                                                let mut st = shared.write().await;
-                                                if let Some(snap) = st.snapshot.as_mut() {
-                                                    snap["settings"] = settings;
-                                                }
-                                                let _ = events_tx.send("settings".to_string());
+                                            let _ = events_tx.send("settings".to_string());
+                                        }
+                                        ServerWsMessage::DiagnosticsUpdated { diagnostics } => {
+                                            let mut st = shared.write().await;
+                                            if let Some(snap) = st.snapshot.as_mut() {
+                                                snap.diagnostics = diagnostics;
                                             }
-                                            ServerWsMessage::DiagnosticsUpdated { diagnostics } => {
-                                                let mut st = shared.write().await;
-                                                if let Some(snap) = st.snapshot.as_mut() {
-                                                    snap["diagnostics"] = diagnostics;
-                                                }
-                                                let _ = events_tx.send("diagnostics".to_string());
+                                            let _ = events_tx.send("diagnostics".to_string());
+                                        }
+                                        ServerWsMessage::Notification {
+                                            kind,
+                                            title,
+                                            body,
+                                            sound_kind,
+                                            ..
+                                        } => {
+                                            if !is_temporary {
+                                                let latest_cfg = load_config(&base_dir);
+                                                let play_sound = !latest_cfg.local_notify.muted;
+                                                let custom_sound =
+                                                    latest_cfg.local_notify.sounds.get(sound_kind.as_str()).map(|s| s.as_str());
+                                                let custom_icon =
+                                                    latest_cfg.local_notify.icons.get(kind.as_str()).map(|s| s.as_str());
+                                                let _ = send_notification(
+                                                    &base_dir,
+                                                    kind.as_str(),
+                                                    &title,
+                                                    &body,
+                                                    play_sound,
+                                                    custom_sound,
+                                                    custom_icon,
+                                                );
                                             }
-                                            ServerWsMessage::Notification {
-                                                kind,
-                                                title,
-                                                body,
-                                                sound_kind,
-                                                ..
-                                            } => {
-                                                if !is_temporary {
-                                                    let latest_cfg = load_config(&base_dir);
-                                                    let play_sound = !latest_cfg.local_notify.muted;
-                                                    let custom_sound =
-                                                        latest_cfg.local_notify.sounds.get(&sound_kind).map(|s| s.as_str());
-                                                    let custom_icon =
-                                                        latest_cfg.local_notify.icons.get(&kind).map(|s| s.as_str());
-                                                    let _ = send_notification(
-                                                        &base_dir,
-                                                        &kind,
-                                                        &title,
-                                                        &body,
-                                                        play_sound,
-                                                        custom_sound,
-                                                        custom_icon,
-                                                    );
-                                                }
-                                                let _ = events_tx.send("notification".to_string());
-                                            }
-                                            ServerWsMessage::Ping { now } => {
-                                                let pong = serde_json::json!({ "type": "pong", "now": now }).to_string();
-                                                let _ = write.send(Message::Text(pong.into())).await;
-                                            }
+                                            let _ = events_tx.send("notification".to_string());
+                                        }
+                                        ServerWsMessage::Ping { now } => {
+                                            let pong = serde_json::to_string(&DaemonWsMessage::Pong { now })
+                                                .expect("pong contains only a timestamp");
+                                            let _ = write.send(Message::Text(pong.into())).await;
                                         }
                                     }
                                 }
