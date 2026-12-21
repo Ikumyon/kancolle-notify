@@ -30,6 +30,7 @@ fn generate_token() -> String {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let args: Vec<String> = std::env::args().collect();
     let sub = args.get(1).map(|s| s.as_str()).unwrap_or("run");
     let base_dir = app_dir();
@@ -84,6 +85,7 @@ async fn main() {
             ));
 
             let app_state = LocalAppState {
+                config_lock: Arc::new(tokio::sync::Mutex::new(())),
                 base_dir: base_dir.clone(),
                 token,
                 port,
@@ -207,7 +209,14 @@ async fn main() {
                 let val = args.get(4).cloned().unwrap_or_default();
                 match key {
                     "serverUrl" | "server_url" => cfg.server_url = val,
-                    "deviceToken" | "device_token" => cfg.device_token = val,
+                    "deviceToken" | "device_token" => {
+                        let token = val.trim();
+                        if let Err(error) = crate::config::validate_device_token(token) {
+                            eprintln!("{error}");
+                            std::process::exit(1);
+                        }
+                        cfg.device_token = token.to_owned();
+                    }
                     "muted" => cfg.local_notify.muted = val == "true",
                     _ => {}
                 }

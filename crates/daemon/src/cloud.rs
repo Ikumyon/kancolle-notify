@@ -1,4 +1,4 @@
-use crate::config::{load_config, LocalConfig};
+use crate::config::{load_config, validate_device_token, LocalConfig};
 use crate::platform::send_notification;
 use futures_util::{SinkExt, StreamExt};
 use kancolle_protocol::{CLOUD_HTTP_VERSION, PROTOCOL_HEADER};
@@ -11,7 +11,9 @@ use tokio::sync::{broadcast, watch, RwLock};
 use tokio::time::{sleep, Duration};
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::{Error as WsError, Message};
+
+const AUTH_ERROR: &str = "クラウド認証に失敗しました（HTTP 401）。「ローカル・OS統合」でサーバー URL と認証トークンを確認し、「保存して再接続」を押してください。";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -59,6 +61,69 @@ enum ServerWsMessage {
     },
 }
 
+pub async fn join_device(
+    server_url: &str,
+    device_name: &str,
+    code: &str,
+) -> Result<(String, String), String> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct JoinedDevice {
+        device_id: String,
+        device_token: String,
+    }
+
+    // 招待コードは一度しか使えないため、転送も自動再送もしない。
+    let client = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|_| "端末登録の通信を初期化できませんでした。")?;
+    let url = format!("{}/api/v1/devices/join", server_url.trim_end_matches('/'));
+    let response = client
+        .post(url)
+        .header(PROTOCOL_HEADER, CLOUD_HTTP_VERSION.to_string())
+        .json(&serde_json::json!({ "deviceName": device_name, "code": code }))
+        .send()
+        .await
+        .map_err(|_| {
+            "通信に失敗し、登録結果を確認できませんでした。招待コードは使用済みの可能性があります。"
+        })?;
+    let status = response.status();
+    if status == reqwest::StatusCode::CONFLICT {
+        let body = response.json::<Value>().await.unwrap_or(Value::Null);
+        let message = match body["error"]["message"].as_str() {
+            Some("Invite code is not_found") => "招待コードが無効です。",
+            Some("Invite code is used") => "招待コードは使用済みです。",
+            Some("Invite code is expired") => "招待コードの有効期限が切れています。",
+            _ => "招待コードを利用できませんでした。",
+        };
+        return Err(message.to_owned());
+    }
+    if !status.is_success() {
+        return Err(format!(
+            "端末登録に失敗しました（HTTP {}）。",
+            status.as_u16()
+        ));
+    }
+
+    const INVALID_RESPONSE: &str =
+        "端末登録の応答が不正です。招待コードは使用済みの可能性があります。";
+    let device = response
+        .json::<JoinedDevice>()
+        .await
+        .map_err(|_| INVALID_RESPONSE)?;
+    if device.device_id.trim().is_empty()
+        || device.device_id.chars().any(char::is_control)
+        || validate_device_token(&device.device_token).is_err()
+        || !device.device_token.bytes().all(|b| b.is_ascii_graphic())
+    {
+        return Err(INVALID_RESPONSE.to_owned());
+    }
+    Ok((device.device_id, device.device_token))
+}
+
 pub async fn cloud_request(
     client: &Client,
     cfg: &LocalConfig,
@@ -69,6 +134,7 @@ pub async fn cloud_request(
     if cfg.server_url.is_empty() || cfg.device_token.is_empty() {
         return Err("serverUrl または deviceToken が未設定です".to_string());
     }
+    validate_device_token(&cfg.device_token)?;
     let url = format!("{}{}", cfg.server_url.trim_end_matches('/'), path);
     let mut req = client
         .request(method, &url)
@@ -81,6 +147,9 @@ pub async fn cloud_request(
 
     let res = req.send().await.map_err(|e| e.to_string())?;
     let status = res.status();
+    if status == reqwest::StatusCode::UNAUTHORIZED {
+        return Err(AUTH_ERROR.to_owned());
+    }
     let json: Value = res.json().await.unwrap_or(Value::Null);
     if !status.is_success() {
         let msg = json["error"]["message"]
@@ -103,11 +172,16 @@ pub async fn run_ws_loop(
     loop {
         reconnect_rx.borrow_and_update();
         let cfg = load_config(&base_dir);
-        if cfg.server_url.is_empty() || cfg.device_token.is_empty() {
+        let config_error = if cfg.server_url.is_empty() || cfg.device_token.is_empty() {
+            Some("サーバー未設定")
+        } else {
+            validate_device_token(&cfg.device_token).err()
+        };
+        if let Some(error) = config_error {
             {
                 let mut st = shared.write().await;
                 st.connected = false;
-                st.last_error = Some("サーバー未設定".to_string());
+                st.last_error = Some(error.to_string());
             }
             let _ = events_tx.send("state".to_string());
             tokio::select! {
@@ -271,7 +345,10 @@ pub async fn run_ws_loop(
             Err(err) => {
                 let mut st = shared.write().await;
                 st.connected = false;
-                st.last_error = Some(err.to_string());
+                st.last_error = Some(match err {
+                    WsError::Http(response) if response.status().as_u16() == 401 => AUTH_ERROR.to_owned(),
+                    other => other.to_string(),
+                });
                 let _ = events_tx.send("state".to_string());
             }
         }

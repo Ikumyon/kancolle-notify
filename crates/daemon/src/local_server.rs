@@ -1,5 +1,5 @@
-use crate::cloud::{cloud_request, SharedState};
-use crate::config::{ensure_asset_dirs, load_config, remove_runtime, save_config, LocalConfig};
+use crate::cloud::{cloud_request, join_device, SharedState};
+use crate::config::{ensure_asset_dirs, load_config, read_config, remove_runtime, save_config, LocalConfig};
 use crate::platform::{
     autostart_status, disable_autostart, disable_custom_appid, enable_autostart,
     enable_custom_appid, is_custom_appid_enabled, open_directory, play_sound_only,
@@ -26,6 +26,7 @@ const EMBEDDED_UI_HTML: &str = include_str!("../assets/index.html");
 
 #[derive(Clone)]
 pub struct LocalAppState {
+    pub config_lock: Arc<tokio::sync::Mutex<()>>,
     pub base_dir: PathBuf,
     pub token: String,
     pub port: u16,
@@ -145,10 +146,19 @@ async fn sse_events_handler(
 async fn update_config_handler(
     State(state): State<LocalAppState>,
     headers: HeaderMap,
-    Json(next_cfg): Json<LocalConfig>,
+    Json(mut next_cfg): Json<LocalConfig>,
 ) -> impl IntoResponse {
     if let Err(code) = verify_local_request(&state, &headers, None) {
         return code.into_response();
+    }
+    let Ok(_guard) = state.config_lock.try_lock() else {
+        return config_busy();
+    };
+    next_cfg.device_token = next_cfg.device_token.trim().to_owned();
+    if !next_cfg.device_token.is_empty() || !load_config(&state.base_dir).device_token.is_empty() {
+        if let Err(error) = crate::config::validate_device_token(&next_cfg.device_token) {
+            return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": error }))).into_response();
+        }
     }
     if let Err(e) = save_config(&state.base_dir, &next_cfg) {
         return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response();
@@ -191,6 +201,14 @@ struct UpdateConnectionRequest {
     server_url: String,
     device_id: Option<String>,
     device_token: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct JoinRequest {
+    server_url: String,
+    device_name: String,
+    code: String,
 }
 
 fn local_test_message(kind: &str) -> (&'static str, &'static str) {
@@ -287,6 +305,59 @@ async fn open_dir_handler(
     }
 }
 
+fn config_error(status: StatusCode, error: &str) -> axum::response::Response {
+    (status, Json(serde_json::json!({ "error": error }))).into_response()
+}
+
+fn config_busy() -> axum::response::Response {
+    config_error(StatusCode::CONFLICT, "接続設定を更新中です。完了後に操作してください。")
+}
+
+async fn join_handler(
+    State(state): State<LocalAppState>,
+    headers: HeaderMap,
+    Json(body): Json<JoinRequest>,
+) -> axum::response::Response {
+    if let Err(status) = verify_local_request(&state, &headers, None) {
+        return status.into_response();
+    }
+    let Ok(_guard) = state.config_lock.try_lock() else {
+        return config_busy();
+    };
+    let server_url = body.server_url.trim().trim_end_matches('/');
+    if !reqwest::Url::parse(server_url).is_ok_and(|url| {
+        matches!(url.scheme(), "https" | "http")
+            && url.has_host()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
+    }) {
+        return config_error(StatusCode::BAD_REQUEST, "サーバーURLを確認してください。");
+    }
+    let name = body.device_name.trim();
+    if !(1..=100).contains(&name.encode_utf16().count()) {
+        return config_error(StatusCode::BAD_REQUEST, "端末名は1～100文字で入力してください。");
+    }
+    let code = body.code.trim().to_ascii_uppercase();
+    if code.len() != 8 || !code.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return config_error(StatusCode::BAD_REQUEST, "招待コードは半角英数字8文字で入力してください。");
+    }
+    // 既存の設定が読めない場合は、1回限りのコードを消費しない。
+    let mut cfg = match read_config(&state.base_dir) {
+        Ok(cfg) => cfg,
+        Err(e) => return config_error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    };
+    let (id, token) = match join_device(server_url, name, &code).await {
+        Ok(device) => device,
+        Err(e) => return config_error(StatusCode::BAD_GATEWAY, &e),
+    };
+    cfg.server_url = server_url.to_owned();
+    cfg.device_id = id;
+    cfg.device_token = token;
+    save_and_reconnect(&state, cfg, true).await
+}
+
 async fn update_connection_handler(
     State(state): State<LocalAppState>,
     headers: HeaderMap,
@@ -304,33 +375,48 @@ async fn update_connection_handler(
         )
             .into_response();
     }
-    if device_token.is_empty() {
+    if let Err(error) = crate::config::validate_device_token(&device_token) {
         return (
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "deviceToken を入力してください" })),
+            Json(serde_json::json!({ "error": error })),
         )
             .into_response();
     }
 
-    let mut cfg = load_config(&state.base_dir);
+    let Ok(_guard) = state.config_lock.try_lock() else {
+        return config_busy();
+    };
+    let mut cfg = match read_config(&state.base_dir) {
+        Ok(cfg) => cfg,
+        Err(e) => return config_error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    };
     cfg.server_url = server_url;
     if let Some(device_id) = body.device_id {
         cfg.device_id = device_id.trim().to_string();
     }
     cfg.device_token = device_token;
+    save_and_reconnect(&state, cfg, false).await
+}
 
+async fn save_and_reconnect(
+    state: &LocalAppState,
+    cfg: LocalConfig,
+    joined: bool,
+) -> axum::response::Response {
     if let Err(e) = save_config(&state.base_dir, &cfg) {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response();
+        let message = if joined {
+            format!("端末登録は完了しましたが設定を保存できませんでした。招待コードは使用済みです。{e}")
+        } else {
+            e
+        };
+        return config_error(StatusCode::INTERNAL_SERVER_ERROR, &message);
     }
 
     {
         let mut st = state.shared.write().await;
         st.connected = false;
         st.last_error = None;
+        st.snapshot = None;
     }
     state.reconnect_tx.send_modify(|v| *v = v.wrapping_add(1));
     let _ = state.events_tx.send("config".to_string());
@@ -365,6 +451,7 @@ pub fn build_router(state: LocalAppState) -> Router {
         .route("/local/v1/events", get(sse_events_handler))
         .route("/local/v1/config", patch(update_config_handler))
         .route("/local/v1/config/connection", post(update_connection_handler))
+        .route("/local/v1/config/join", post(join_handler))
         .route("/local/v1/notify/test-local", post(test_local_notify_handler))
         .route("/local/v1/open-dir", post(open_dir_handler))
         .route("/local/v1/daemon/stop", post(stop_daemon_handler))

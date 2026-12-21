@@ -1,8 +1,10 @@
 import type {
   CentralTimer,
+  DeviceJoinRequest,
   DeviceListResponse,
   DiagnosticsLogsResponse,
   DiagnosticsState,
+  InviteCreateResponse,
   LocalConfig,
   Settings,
   SettingsPatch,
@@ -63,6 +65,13 @@ export function fetchLocalState(): Promise<LocalStateResponse> {
 
 export function updateLocalConfig(cfg: LocalConfig): Promise<LocalConfig> {
   return localFetch('/local/v1/config', { method: 'PATCH', body: JSON.stringify(cfg) });
+}
+
+export function joinDevice(payload: DeviceJoinRequest & { serverUrl: string }): Promise<LocalConfig> {
+  return localFetch('/local/v1/config/join', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
 }
 
 export function updateConnectionConfig(payload: {
@@ -132,7 +141,7 @@ export function testCloudNotify(): Promise<unknown> {
   });
 }
 
-export function createInvite(): Promise<{ code: string; expiresAt: number }> {
+export function createInvite(): Promise<InviteCreateResponse> {
   return localFetch('/local/v1/cloud/invites', { method: 'POST', body: '{}' });
 }
 

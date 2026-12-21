@@ -1,0 +1,87 @@
+.activity {
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.activity section + section {
+  margin-top: 28px;
+  padding-top: 24px;
+  border-top: 1px solid var(--line);
+}
+
+.activity-line,
+.activity-dates {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 20px;
+}
+
+.activity-line {
+  justify-content: space-between;
+}
+
+.activity-copy {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  max-width: 36rem;
+  gap: 6px 10px;
+}
+
+.activity-copy label {
+  display: grid;
+  gap: 4px;
+}
+
+.activity-copy input {
+  width: 100%;
+  min-width: 0;
+}
+
+.activity-copy span {
+  grid-column: 1 / -1;
+  color: var(--accent);
+}
+
+.activity-list {
+  margin: 12px 0 0;
+  list-style: none;
+  padding: 0;
+}
+
+.activity-list li {
+  border-top: 1px solid var(--line);
+  padding: 16px 0;
+  line-height: 1.75;
+}
+
+.activity-entry {
+  display: grid;
+  grid-template-columns: 12rem minmax(0, 1fr);
+  gap: 4px 16px;
+}
+
+.activity-body {
+  white-space: pre-wrap;
+}
+
+.activity-self {
+  margin-left: 12px;
+  color: var(--accent);
+}
+
+.activity-error {
+  color: #ac2525;
+}
+
+@media (max-width: 760px) {
+  .activity-entry {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .activity-dates {
+    display: grid;
+    gap: 0;
+  }
+}

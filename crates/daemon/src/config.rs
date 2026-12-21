@@ -1,5 +1,6 @@
 pub use kancolle_protocol::{LocalConfig, LocalNotifyConfig, RuntimeState};
 use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 pub fn app_dir() -> PathBuf {
@@ -18,17 +19,45 @@ pub fn runtime_path(base_dir: &Path) -> PathBuf {
 }
 
 pub fn load_config(base_dir: &Path) -> LocalConfig {
-    let path = config_path(base_dir);
-    let Ok(raw) = fs::read_to_string(&path) else {
-        return LocalConfig::default();
-    };
-    serde_json::from_str(&raw).unwrap_or_default()
+    read_config(base_dir).unwrap_or_default()
+}
+
+pub fn read_config(base_dir: &Path) -> Result<LocalConfig, String> {
+    match fs::read_to_string(config_path(base_dir)) {
+        Ok(raw) => serde_json::from_str(&raw).map_err(|_| "config.json の形式が不正です。".to_owned()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(LocalConfig::default()),
+        Err(e) => Err(format!("config.json を読み込めませんでした。{e}")),
+    }
+}
+
+pub fn validate_device_token(token: &str) -> Result<(), &'static str> {
+    // サーバーの JavaScript の String.length と同じ単位で判定する。
+    if !(16..=256).contains(&token.encode_utf16().count()) {
+        return Err("認証トークンは16～256文字で入力してください。");
+    }
+    Ok(())
 }
 
 pub fn save_config(base_dir: &Path, cfg: &LocalConfig) -> Result<(), String> {
     let path = config_path(base_dir);
     let json = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
-    fs::write(path, json).map_err(|e| e.to_string())
+    // 書き込み途中の失敗で既存の接続設定を失わないよう、同じディレクトリで置換する。
+    let temp = base_dir.join(format!(".config-{}.tmp", rand::random::<u64>()));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&temp).map_err(|e| e.to_string())?;
+    let result = file.write_all(json.as_bytes()).and_then(|_| file.sync_all());
+    drop(file);
+    if let Err(e) = result.and_then(|_| fs::rename(&temp, path)) {
+        let _ = fs::remove_file(&temp);
+        return Err(e.to_string());
+    }
+    Ok(())
 }
 
 pub fn load_runtime(base_dir: &Path) -> Option<RuntimeState> {

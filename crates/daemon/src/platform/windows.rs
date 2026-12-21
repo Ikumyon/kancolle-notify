@@ -3,7 +3,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
-use winrt_notification::{Duration, IconCrop, Sound, Toast};
+use tauri_winrt_notification::{Duration, IconCrop, Sound, Toast};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const AUMID_KEY: &str = r"HKCU\Software\Classes\AppUserModelId\kancolle.notify";

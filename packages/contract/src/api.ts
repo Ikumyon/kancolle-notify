@@ -4,6 +4,8 @@ import { CentralTimerSchema, TimerKindSchema } from './timer.ts';
 
 const UnixMsSchema = v.pipe(v.number(), v.integer(), v.minValue(0));
 
+export const NOTIFICATION_HISTORY_LIMIT = 10;
+
 export const HistoryEntrySchema = v.object({
   id: v.pipe(v.string(), v.minLength(1)),
   kind: TimerKindSchema,

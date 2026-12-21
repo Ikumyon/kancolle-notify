@@ -1,0 +1,92 @@
+.preferences {
+  max-width: 860px;
+  overflow-wrap: anywhere;
+}
+
+.preferences fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+
+.preferences section {
+  display: grid;
+  gap: 16px;
+  padding-block: 8px 28px;
+}
+
+.preferences section + section {
+  padding-top: 26px;
+  border-top: 1px solid var(--line);
+}
+
+.preferences h2,
+.preferences p {
+  margin: 0;
+}
+
+.preferences p {
+  max-width: 72ch;
+  line-height: 1.7;
+}
+
+.preferences label,
+.preferences .pref-options {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: fit-content;
+  max-width: 100%;
+}
+
+.preferences .pref-options {
+  gap: 12px 24px;
+}
+
+.preferences input {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.preferences input[type="checkbox"] {
+  width: 17px;
+  height: 17px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.preferences input[type="number"] {
+  width: 7rem;
+}
+
+.preferences .pref-fields {
+  display: grid;
+  gap: 18px;
+  max-width: 560px;
+}
+
+.preferences .pref-fields > label,
+.preferences .pref-token {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  width: 100%;
+  gap: 6px;
+}
+
+.preferences .pref-token {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.preferences .pref-token label {
+  grid-column: 1 / -1;
+}
+
+.preferences .pref-fields > button {
+  justify-self: start;
+}
+
+.preferences :disabled {
+  cursor: not-allowed;
+}

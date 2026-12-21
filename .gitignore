@@ -16,3 +16,9 @@ runtime.json
 installed.json
 build-local.ps1
 build-local.bat
+
+# Impeccable
+/.github/agents/impeccable-*
+/.github/hooks/impeccable.json
+/.github/skills/impeccable/
+/.impeccable/

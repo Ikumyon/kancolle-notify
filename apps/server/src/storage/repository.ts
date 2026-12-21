@@ -1,5 +1,6 @@
 import {
   DEFAULT_SETTINGS,
+  NOTIFICATION_HISTORY_LIMIT,
   type CentralTimer,
   type DeviceInfo,
   type DiagLogEntry,
@@ -9,6 +10,9 @@ import {
   type TimerKind,
 } from '@kancolle-notify/contract';
 import { computeDueAt, computeTimerNotifyAt, isCategoryEnabled } from '../domain/timer.ts';
+
+const HISTORY_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const RECENT_HISTORY = 'FROM history WHERE occurred_at >= ? ORDER BY occurred_at DESC, rowid DESC LIMIT ?';
 
 export type DeliveryProvider = 'discord' | 'telegram' | 'desktop';
 export type DeliveryStatus = 'pending' | 'sent' | 'failed' | 'cancelled';
@@ -477,15 +481,14 @@ export class ServerRepository {
       entry.occurredAt,
       JSON.stringify(entry.channels),
     );
-    const cutoff = now - 30 * 24 * 60 * 60 * 1000;
-    this.sql.exec('DELETE FROM history WHERE occurred_at < ?', cutoff);
     this.sql.exec(
-      'DELETE FROM history WHERE id NOT IN (SELECT id FROM history ORDER BY occurred_at DESC LIMIT 200)',
+      `DELETE FROM history WHERE rowid NOT IN (SELECT rowid ${RECENT_HISTORY})`,
+      now - HISTORY_RETENTION_MS,
+      NOTIFICATION_HISTORY_LIMIT,
     );
   }
 
   listHistory(now: number): HistoryEntry[] {
-    const cutoff = now - 30 * 24 * 60 * 60 * 1000;
     const rows = this.sql
       .exec<{
         id: string;
@@ -494,7 +497,7 @@ export class ServerRepository {
         body: string;
         occurred_at: number;
         channels_json: string;
-      }>('SELECT * FROM history WHERE occurred_at >= ? ORDER BY occurred_at DESC LIMIT 200', cutoff)
+      }>(`SELECT * ${RECENT_HISTORY}`, now - HISTORY_RETENTION_MS, NOTIFICATION_HISTORY_LIMIT)
       .toArray();
     return rows.map((r) => ({
       id: r.id,
