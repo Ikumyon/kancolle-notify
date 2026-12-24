@@ -11,6 +11,7 @@ import {
   PROTOCOL_HEADER,
   PROTOCOL_VERSIONS,
   SettingsPatchSchema,
+  sameSettings,
   TimerUpdateBatchSchema,
   type ApiErrorResponse,
   type CentralTimer,
@@ -35,6 +36,8 @@ import {
   computeTimerNotifyAt,
   maskTimerForPublic,
   mergeSettingsPatch,
+  receipt,
+  resolveTimerUpdate,
 } from '../domain/timer.ts';
 import { SERVER_HASH, SERVER_VERSION, type Env } from '../env.ts';
 import { dispatchDueDeliveries } from '../notify/dispatcher.ts';
@@ -120,21 +123,14 @@ export class OwnerDurableObject extends DurableObject<Env> {
 
   override async alarm(): Promise<void> {
     const now = Date.now();
-    const { timersChanged } = await dispatchDueDeliveries(
-      this.repo,
-      this.env,
-      now,
-      (msg: WsNotificationMessage) => this.broadcastWs(msg),
+    this.armedAt = null;
+    const { removedTimers } = await dispatchDueDeliveries(
+      this.repo, this.env, now, (msg: WsNotificationMessage) => this.broadcastWs(msg),
     );
-    this.repo.pruneOldRecords(now);
-    await this.armNextAlarm();
-    if (timersChanged) {
-      this.broadcastWs({
-        type: 'timers_updated',
-        revision: this.repo.getRevision(),
-        timers: this.getPublicTimers(),
-      });
+    if (removedTimers.length) {
+      this.broadcastTimers(removedTimers, this.repo.getSettings());
     }
+    await this.armNextAlarm();
   }
 
   override async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
@@ -182,9 +178,18 @@ export class OwnerDurableObject extends DurableObject<Env> {
     }
   }
 
-  private getPublicTimers(): CentralTimer[] {
-    const settings = this.repo.getSettings();
-    return this.repo.listTimers().map((t) => maskTimerForPublic(t, settings));
+  private commit(write: () => void): void {
+    try {
+      this.ctx.storage.transactionSync(write);
+    } catch (error) {
+      // ロールバックされた状態をメモリから配信しない。
+      this.ctx.abort('予約の保存に失敗しました');
+      throw error;
+    }
+  }
+
+  private manualTimers() {
+    return this.repo.listTimers().filter(t => t.kind === 'manual');
   }
 
   private buildSnapshot(now: number): StatusSnapshot {
@@ -194,14 +199,15 @@ export class OwnerDurableObject extends DurableObject<Env> {
       now,
       settings,
       timers: this.repo.listTimers().map((t) => maskTimerForPublic(t, settings)),
-      history: this.repo.listHistory(now),
+      ...this.repo.revisions(),
       diagnostics: this.repo.getDiagnostics(now),
     };
   }
 
   private broadcastWs(msg: ServerToDaemonMessage): number {
-    const payload = JSON.stringify(msg);
     const sockets = this.ctx.getWebSockets();
+    if (!sockets.length) return 0;
+    const payload = JSON.stringify(msg);
     let count = 0;
     for (const ws of sockets) {
       try {
@@ -214,48 +220,69 @@ export class OwnerDurableObject extends DurableObject<Env> {
     return count;
   }
 
-  private async reconcileAndArmAlarm(now: number): Promise<boolean> {
-    const settings = this.repo.getSettings();
-    const timers = this.repo.listTimers();
+  private broadcastTimers(timers: CentralTimer[], settings: Settings): void {
+    if (!timers.length || !this.ctx.getWebSockets().length) return;
+    this.broadcastWs({
+      type: 'timers_updated',
+      revision: this.repo.getRevision(),
+      timers: timers.map(t => maskTimerForPublic(t, settings)),
+    });
+  }
+
+  private reconcile(timers: CentralTimer[], settings: Settings, now: number,
+    reenabled: ('discord' | 'telegram')[] = []): void {
     this.repo.reconcileDeliveries(timers, settings, now, {
       discord: isValidDiscordWebhookUrl(this.env.DISCORD_WEBHOOK_URL),
       telegram: isTelegramConfigured(this.env),
       desktop: true,
-    });
-    return this.armNextAlarm();
+    }, reenabled);
   }
 
-  private async armNextAlarm(): Promise<boolean> {
-    const nextDueAt = this.repo.getNextPendingDueAt();
-    if (nextDueAt === null) {
-      await this.ctx.storage.deleteAlarm();
-      return true;
-    }
-    await this.ctx.storage.setAlarm(nextDueAt);
-    return true;
+  private armedAt: number | null | undefined;
+
+  private async armNextAlarm(): Promise<void> {
+    if (this.armedAt === undefined) this.armedAt = await this.ctx.storage.getAlarm();
+    const due = this.repo.getNextPendingDueAt();
+    if (this.armedAt === due) return;
+    if (due === null) await this.ctx.storage.deleteAlarm();
+    else await this.ctx.storage.setAlarm(due);
+    this.armedAt = due;
   }
 
   private async applySettingsChange(prev: Settings, next: Settings, now: number): Promise<void> {
-    this.repo.saveSettings(next);
-    const revision = this.repo.bumpRevision();
-    const timersChanged = this.repo.recomputeTimersNotifyAt(next, now);
-
-    if (!prev.providers.discord && next.providers.discord) {
-      this.repo.requeueFailedDeliveriesForProvider('discord', now);
+    if (sameSettings(prev, next)) return this.armNextAlarm();
+    const providers = (['discord', 'telegram'] as const).filter(p => prev.providers[p] !== next.providers[p]);
+    const affected: CentralTimer[] = [];
+    const visible: CentralTimer[] = [];
+    const rescheduled: CentralTimer[] = [];
+    const maskChanged = prev.hideBuildName !== next.hideBuildName;
+    const categories = Object.keys(prev.categories) as (keyof Settings['categories'])[];
+    if (providers.length || maskChanged || prev.offsetSec !== next.offsetSec ||
+        categories.some(k => prev.categories[k] !== next.categories[k])) {
+      for (const t of this.repo.listTimers()) {
+        const timeChanged = t.kind !== 'manual' && (prev.categories[t.kind] !== next.categories[t.kind] ||
+          ((t.kind === 'expedition' || t.kind === 'repair') && prev.offsetSec !== next.offsetSec));
+        let timer = t;
+        if (t.state === 'active' && timeChanged) {
+          const notifyAt = computeTimerNotifyAt(t, next, now);
+          if (notifyAt !== t.notifyAt) {
+            timer = { ...t, notifyAt };
+            rescheduled.push(timer);
+          }
+        }
+        if (timer !== t || (maskChanged && t.kind === 'build')) visible.push(timer);
+        if (t.state === 'active' && (timeChanged || providers.length)) affected.push(timer);
+      }
     }
-    if (!prev.providers.telegram && next.providers.telegram) {
-      this.repo.requeueFailedDeliveriesForProvider('telegram', now);
-    }
-
-    await this.reconcileAndArmAlarm(now);
+    this.commit(() => {
+      this.repo.saveSettings(next);
+      this.repo.bumpRevision('settingsRevision');
+      for (const timer of rescheduled) this.repo.upsertTimer(timer);
+      this.reconcile(affected, next, now, providers.filter(p => next.providers[p]));
+    });
+    if (affected.length) await this.armNextAlarm();
     this.broadcastWs({ type: 'settings_updated', settings: next });
-    if (timersChanged || prev.hideBuildName !== next.hideBuildName) {
-      this.broadcastWs({
-        type: 'timers_updated',
-        revision,
-        timers: this.getPublicTimers(),
-      });
-    }
+    this.broadcastTimers(visible, next);
   }
 
   private async authenticateRequest(request: Request): Promise<DeviceInfo | null> {
@@ -269,10 +296,7 @@ export class OwnerDurableObject extends DurableObject<Env> {
     }
     const tokenHash = await sha256Hex(token);
     const existing = this.repo.findDeviceByTokenHash(tokenHash);
-    if (existing) {
-      this.repo.touchDeviceLastSeen(existing.deviceId, Date.now());
-      return existing;
-    }
+    if (existing) return existing;
     if (
       this.repo.countDevices() === 0 &&
       this.env.BOOTSTRAP_TOKEN_HASH &&
@@ -285,7 +309,6 @@ export class OwnerDurableObject extends DurableObject<Env> {
         deviceId,
         deviceName: 'Primary Owner',
         createdAt: now,
-        lastSeenAt: now,
       };
     }
     return null;
@@ -345,7 +368,8 @@ export class OwnerDurableObject extends DurableObject<Env> {
         return;
       }
       const proto = c.req.header(PROTOCOL_HEADER);
-      if (proto !== String(PROTOCOL_VERSIONS.cloud_http)) {
+      const version = c.req.path === '/api/v1/ws' ? PROTOCOL_VERSIONS.cloud_ws : PROTOCOL_VERSIONS.cloud_http;
+      if (proto !== String(version)) {
         return jsonError(
           c,
           426,
@@ -446,6 +470,8 @@ export class OwnerDurableObject extends DurableObject<Env> {
       await next();
     });
 
+    app.get('/api/v1/auth', () => new Response(null, { status: 204 }));
+
     app.get('/api/v1/ws', async (c) => {
       if (c.req.header('Upgrade')?.toLowerCase() !== 'websocket') {
         return jsonError(c, 400, API_ERROR_CODES.INVALID_REQUEST, 'Expected WebSocket upgrade');
@@ -488,71 +514,32 @@ export class OwnerDurableObject extends DurableObject<Env> {
         return jsonError(c, 400, API_ERROR_CODES.INVALID_BATCH, 'Invalid timer update batch');
       }
 
-      const device = c.get('device');
       const now = Date.now();
       const settings = this.repo.getSettings();
       const results: UpdateReceipt[] = [];
-      let changed = false;
-
-      for (const item of parsed.output.updates) {
-        if (this.repo.hasSequence(device.deviceId, item.sequence)) {
-          results.push({
-            sequence: item.sequence,
-            status: 'duplicate',
-            receivedAt: now,
-            alarmArmed: true,
-          });
-          continue;
-        }
-        const timersToApply: CentralTimer[] = [];
-        for (const t of item.timers) {
-          const existing = this.repo.getTimer(t.id);
-          const incomingObservedAt = item.observedAt ?? t.observedAt ?? null;
-          if (
-            existing &&
-            typeof existing.observedAt === 'number' &&
-            typeof incomingObservedAt === 'number' &&
-            incomingObservedAt < existing.observedAt
-          ) {
-            continue;
-          }
-          timersToApply.push({
-            ...t,
-            observedAt: incomingObservedAt ?? existing?.observedAt ?? null,
-            updatedAt: now,
-            notifyAt: computeTimerNotifyAt(t, settings, now),
-          });
-        }
-        if (timersToApply.length > 0) {
-          const revision = this.repo.bumpRevision();
-          for (const timer of timersToApply) {
-            this.repo.upsertTimer({ ...timer, revision });
-          }
-          changed = true;
-        }
-        this.repo.recordSequence(device.deviceId, item.sequence, now);
-        results.push({
-          sequence: item.sequence,
-          status: 'accepted',
-          receivedAt: now,
-          alarmArmed: false,
+      const changed: CentralTimer[] = [];
+      for (const incoming of parsed.output.timers) {
+        const result = resolveTimerUpdate(this.repo.getTimer(incoming.id), incoming, settings, now);
+        if (!result) return jsonError(c, 409, API_ERROR_CODES.CONFLICT, 'Unknown timer revision');
+        if (result.status === 'accepted') changed.push(result.timer);
+        results.push(receipt(result, settings));
+      }
+      if (changed.length) {
+        this.commit(() => {
+          for (const timer of changed) this.repo.upsertTimer(timer);
+          this.repo.bumpRevision('revision');
+          this.reconcile(changed, settings, now);
         });
       }
-
-      const alarmArmed = await this.reconcileAndArmAlarm(now);
-      for (const r of results) {
-        r.alarmArmed = alarmArmed;
-      }
-
-      const publicTimers = this.getPublicTimers();
-      if (changed) {
-        this.broadcastWs({
-          type: 'timers_updated',
-          revision: this.repo.getRevision(),
-          timers: publicTimers,
-        });
-      }
-      return c.json({ results, timers: publicTimers });
+      // 応答喪失からの再送でも、未設定のアラームだけは復旧する。
+      await this.armNextAlarm();
+      this.broadcastTimers(changed, settings);
+      const revisions = this.repo.revisions();
+      return c.json({
+        results, ...revisions,
+        settings: parsed.output.settingsRevision === revisions.settingsRevision ? undefined : this.repo.getSettings(),
+        manual: parsed.output.manualRevision === revisions.manualRevision ? undefined : this.manualTimers(),
+      });
     });
 
     app.get('/api/v1/settings', (c) => {
@@ -575,8 +562,7 @@ export class OwnerDurableObject extends DurableObject<Env> {
     });
 
     app.get('/api/v1/manual', (c) => {
-      const timers = this.getPublicTimers().filter((t) => t.kind === 'manual');
-      return c.json({ timers });
+      return c.json({ timers: this.manualTimers() });
     });
 
     app.post('/api/v1/manual', async (c) => {
@@ -590,6 +576,7 @@ export class OwnerDurableObject extends DurableObject<Env> {
       const timerId = `manual:${parsed.output.requestId}`;
       const existing = this.repo.getTimer(timerId);
       if (existing) {
+        await this.armNextAlarm();
         return c.json(existing);
       }
       const now = Date.now();
@@ -605,7 +592,6 @@ export class OwnerDurableObject extends DurableObject<Env> {
         return jsonError(c, 409, API_ERROR_CODES.CONFLICT, 'Manual timer limit reached');
       }
       const settings = this.repo.getSettings();
-      const revision = this.repo.bumpRevision();
       const timer: CentralTimer = {
         id: timerId,
         kind: 'manual',
@@ -622,18 +608,17 @@ export class OwnerDurableObject extends DurableObject<Env> {
             ...(parsed.output.text !== undefined ? { text: parsed.output.text } : {}),
           },
         ],
-        revision,
         observedAt: now,
         updatedAt: now,
       };
       timer.notifyAt = computeTimerNotifyAt(timer, settings, now);
-      this.repo.upsertTimer(timer);
-      await this.reconcileAndArmAlarm(now);
-      this.broadcastWs({
-        type: 'timers_updated',
-        revision,
-        timers: this.getPublicTimers(),
+      this.commit(() => {
+        timer.revision = this.repo.bumpRevision('manualRevision');
+        this.repo.upsertTimer(timer);
+        this.reconcile([timer], settings, now);
       });
+      await this.armNextAlarm();
+      this.broadcastTimers([timer], settings);
       return c.json(timer);
     });
 
@@ -644,22 +629,23 @@ export class OwnerDurableObject extends DurableObject<Env> {
       if (!existing) {
         return jsonError(c, 404, API_ERROR_CODES.NOT_FOUND, 'Manual timer not found');
       }
+      if (existing.state !== 'active') {
+        await this.armNextAlarm();
+        return c.json(existing);
+      }
       const now = Date.now();
-      const revision = this.repo.bumpRevision();
       const cancelled: CentralTimer = {
         ...existing,
         state: 'cancelled',
         notifyAt: null,
-        revision,
         updatedAt: now,
       };
-      this.repo.upsertTimer(cancelled);
-      await this.reconcileAndArmAlarm(now);
-      this.broadcastWs({
-        type: 'timers_updated',
-        revision,
-        timers: this.getPublicTimers(),
+      this.commit(() => {
+        cancelled.revision = this.repo.bumpRevision('manualRevision');
+        this.repo.upsertTimer(cancelled);
       });
+      await this.armNextAlarm();
+      this.broadcastTimers([cancelled], this.repo.getSettings());
       return c.json(cancelled);
     });
 
@@ -731,6 +717,7 @@ export class OwnerDurableObject extends DurableObject<Env> {
             expiresAt: now + (parsed.output.durationSec ?? 1800) * 1000,
           }
         : { enabled: false, expiresAt: null };
+      if (!state.enabled && !this.repo.getDiagnostics(now).enabled) return c.json(state);
       this.repo.saveDiagnostics(state);
       this.broadcastWs({ type: 'diagnostics_updated', diagnostics: state });
       return c.json(state);
@@ -778,20 +765,17 @@ export class OwnerDurableObject extends DurableObject<Env> {
       return 'コマンドが見つかりません。コマンド一覧を見るには /help を送信してください。';
     }
 
+    if (parsed.command === 'help') return formatHelpText();
     const settings = this.repo.getSettings();
-    const timers = this.repo.listTimers();
-
     switch (parsed.command) {
-      case 'help':
-        return formatHelpText();
       case 'status':
-        return formatStatusText(timers, settings, now);
+        return formatStatusText(this.repo.listTimers(), settings, now);
       case 'fleet':
-        return formatFleetText(timers, settings, now);
+        return formatFleetText(this.repo.listTimers(), settings, now);
       case 'dock':
-        return formatDockText(timers, settings, now);
+        return formatDockText(this.repo.listTimers(), settings, now);
       case 'build':
-        return formatBuildText(timers, settings, now);
+        return formatBuildText(this.repo.listTimers(), settings, now);
       case 'offset': {
         if (parsed.args.length === 0) {
           return `現在のオフセット: ${settings.offsetSec}秒\n変更する場合: /offset <秒数>（-3600〜+3600）`;
@@ -831,9 +815,11 @@ export class OwnerDurableObject extends DurableObject<Env> {
           }
           return `${p} を${enabled ? '有効' : '無効'}に設定しました`;
         }
-        return formatProvidersText(settings, this.repo.listHistory(now));
+        return formatProvidersText(settings);
       }
       case 'test': {
+        if (this.repo.hasTelegramUpdate(updateId)) return 'テスト通知は処理済みです。';
+        this.repo.recordTelegramUpdate(updateId, now);
         if (!isTelegramConfigured(this.env)) {
           return '❌ Telegram Bot Token または Chat ID が未設定です';
         }

@@ -1,8 +1,8 @@
 import * as v from 'valibot';
 
 export const PROTOCOL_VERSIONS = {
-  cloud_http: 1,
-  cloud_ws: 1,
+  cloud_http: 2,
+  cloud_ws: 2,
   local_api: 1,
 } as const;
 

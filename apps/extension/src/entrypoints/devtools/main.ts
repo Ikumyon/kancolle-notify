@@ -9,17 +9,7 @@ chrome.devtools.panels.create('観測・送信', '', 'devtools-panel.html');
 
 chrome.runtime.sendMessage({ type: 'collector', active: true }).catch(() => {});
 
-let keepAlivePort = chrome.runtime.connect({ name: 'keep-alive' });
-const pingTimer = setInterval(() => {
-  try {
-    keepAlivePort.postMessage('ping');
-  } catch {
-    keepAlivePort = chrome.runtime.connect({ name: 'keep-alive' });
-  }
-}, 20_000);
-
 window.addEventListener('unload', () => {
-  clearInterval(pingTimer);
   chrome.runtime.sendMessage({ type: 'collector', active: false }).catch(() => {});
 });
 

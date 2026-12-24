@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import type { Settings, SettingsPatch, TimerKind } from '@kancolle-notify/contract';
+import { MAX_FATIGUE_TARGET, type Settings, type SettingsPatch, type TimerKind } from '@kancolle-notify/contract';
 import {
   joinDevice, openLocalDir, patchCloudSettings, setAutostart, setCustomAppid, stopDaemon,
   testCloudNotify, testLocalNotify, testLocalSound, updateConnectionConfig, updateLocalConfig,
@@ -12,7 +12,6 @@ type Props = {
   state: LocalStateResponse;
   showInfo: (text: string) => void;
   showError: (error: unknown) => void;
-  reload: () => Promise<void>;
   onStop: () => void;
   hidden?: boolean;
 };
@@ -38,7 +37,7 @@ export function Preferences(props: Props) {
   );
 }
 
-function Connection({ state: { config, daemon }, showInfo, showError, reload, hidden }: Props) {
+function Connection({ state: { config, daemon }, showInfo, showError, hidden }: Props) {
   const [invite, setInvite] = useState(true);
   const [joiningUrl, setJoiningUrl] = useState(config.serverUrl);
   const [name, setName] = useState('');
@@ -82,9 +81,8 @@ function Connection({ state: { config, daemon }, showInfo, showError, reload, hi
       } else {
         await updateConnectionConfig({ serverUrl, deviceId: id.trim(), deviceToken });
         setVisible(false);
-        showInfo('接続設定を保存し、再接続を開始しました。');
+        showInfo('接続設定を確認しました。');
       }
-      await reload();
     } catch (error) {
       showError(error);
     } finally {
@@ -153,7 +151,7 @@ function Connection({ state: { config, daemon }, showInfo, showError, reload, hi
   );
 }
 
-function Local({ state, showInfo, showError, reload, onStop }: Props) {
+function Local({ state, showInfo, showError, onStop }: Props) {
   const { daemon, config, autostart, customAppid } = state;
   const [kind, setKind] = useState<TimerKind | 'default'>('default');
   const [busy, setBusy] = useState(false);
@@ -162,7 +160,6 @@ function Local({ state, showInfo, showError, reload, onStop }: Props) {
     try {
       await action();
       if (message) showInfo(message);
-      else await reload();
     } catch (error) {
       showError(error);
     } finally {
@@ -170,10 +167,7 @@ function Local({ state, showInfo, showError, reload, onStop }: Props) {
     }
   }
   function toggle(key: 'muted' | 'appWindowMode') {
-    void run(() => updateLocalConfig({
-      ...config,
-      localNotify: { ...config.localNotify, [key]: !config.localNotify[key] },
-    }));
+    void run(() => updateLocalConfig({ [key]: !config.localNotify[key] }));
   }
   async function openFolder(target: 'icons' | 'sounds') {
     try {
@@ -265,13 +259,12 @@ function useAutosave(value: string, save: (draft: string) => void) {
   return { value: draft ?? value, onChange: (e: React.ChangeEvent<HTMLInputElement>) => change(e.target.value), onBlur: blur };
 }
 
-function Cloud({ settings, state, showInfo, showError, reload }: Props & { settings: Settings }) {
-  const { fatigueTarget, fatigueTargets, fatiguePresets } = settings.calculation;
+function Cloud({ settings, state, showInfo, showError }: Props & { settings: Settings }) {
+  const { fatigueTarget, nosakiTarget, fatigueTargets, fatiguePresets } = settings.calculation;
   async function update(patch: SettingsPatch, message?: string) {
     try {
       await patchCloudSettings(patch);
       if (message) showInfo(message);
-      await reload();
     } catch (error) {
       showError(error);
     }
@@ -285,7 +278,7 @@ function Cloud({ settings, state, showInfo, showError, reload }: Props & { setti
   });
   const presets = useAutosave(fatiguePresets.join(', '), (raw) => {
     const parts = raw.split(/[,、\s]+/).filter(Boolean).map(Number);
-    if (!parts.length || parts.length > 12 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 54)) {
+    if (!parts.length || parts.length > 12 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > MAX_FATIGUE_TARGET)) {
       return showError('目標候補は0～54の整数で、1～12件入力してください。');
     }
     const values = [...new Set(parts)];
@@ -293,7 +286,8 @@ function Cloud({ settings, state, showInfo, showError, reload }: Props & { setti
     void update({
       calculation: {
         fatiguePresets: values,
-        fatigueTarget: values.includes(fatigueTarget) ? fatigueTarget : values[0],
+        ...(!values.includes(fatigueTarget) ? { fatigueTarget: values[0] } : {}),
+        ...(nosakiTarget !== undefined && !values.includes(nosakiTarget) ? { nosakiTarget: null } : {}),
       },
     }, '目標候補を保存しました。');
   });
@@ -358,6 +352,16 @@ function Cloud({ settings, state, showInfo, showError, reload }: Props & { setti
               <button key={value} className={value === fatigueTarget ? 'active' : ''}
                 aria-pressed={value === fatigueTarget}
                 onClick={() => value !== fatigueTarget && update({ calculation: { fatigueTarget: value } }, '標準目標を保存しました。')}>
+                {value}
+              </button>
+            ))}
+          </div>
+          <div className="row" role="group" aria-label="野埼の標準目標">
+            <span>野埼の標準目標</span>
+            {fatiguePresets.map((value) => (
+              <button key={value} className={value === (nosakiTarget ?? fatigueTarget) ? 'active' : ''}
+                aria-pressed={value === (nosakiTarget ?? fatigueTarget)}
+                onClick={() => value !== nosakiTarget && update({ calculation: { nosakiTarget: value } }, '野埼の標準目標を保存しました。')}>
                 {value}
               </button>
             ))}

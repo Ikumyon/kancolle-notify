@@ -1,570 +1,419 @@
-import type { CentralTimer, Settings, TimerKind, UpdateReason } from '@kancolle-notify/contract';
+import {
+  mergeCalculationPatch, sameTimer,
+  type CentralTimer, type Settings, type StatusSnapshot,
+} from '@kancolle-notify/contract';
+import { dequal } from 'dequal/lite';
 import { evaluateFdi, nextFdiScreen } from '../core/fdi.ts';
-import { applyGameObservation, createInitialGameState } from '../core/game.ts';
+import { applyGameObservation, createInitialGameState, hasNosaki } from '../core/game.ts';
 import { computeAllTimers } from '../core/timers.ts';
-import type {
-  ExtensionViewSnapshot,
-  FdiScreen,
-  GameState,
-  PendingBatchRecord,
-  ReservationSyncStatus,
-} from '../core/types.ts';
+import { buildView } from '../core/views.ts';
+import type { FdiEvaluation, ObservedApi } from '../core/types.ts';
 import type { ExtensionMessage } from '../messaging/protocol.ts';
 import {
-  isValidDeviceToken,
-  isValidServerUrl,
-  loadExtensionConfig,
-  saveExtensionConfig,
+  isValidDeviceToken, isValidServerUrl, loadExtensionConfig, saveExtensionConfig, type ExtensionLocalConfig,
 } from '../storage/config.ts';
+import { persist, restore, type Runtime } from '../storage/idb.ts';
+import { beginBatch, observedSlots, settle, stage } from '../sync/slots.ts';
 import {
-  allocateNextSequence,
-  appendSyncHistory,
-  deletePendingBatch,
-  getKv,
-  listPendingBatches,
-  listSyncHistory,
-  putPendingBatch,
-  setKv,
-} from '../storage/idb.ts';
-import {
-  cancelManualTimer,
-  createInvite,
-  createManualTimer,
-  fetchSettings,
-  listManualTimers,
-  patchSettings,
-  sendNotifyTest,
-  sendTimerBatch,
+  cancelManualTimer, CloudApiError, createInvite, createManualTimer, fetchStatus,
+  listManualTimers, patchSettings, sendNotifyTest, sendTimerBatch,
 } from '../sync/client.ts';
 
-const RETRY_ALARM_NAME = 'kancolle-notify-retry';
-const RUNTIME_STATE_KEY = 'kancolle_notify_runtime_state';
-const VALID_FDI_SCREENS = new Set<FdiScreen>(['unknown', 'port', 'sortie', 'expedition', 'other']);
+const RETRY = 'kancolle-notify-retry';
+const SESSION = 'game-session';
+const BACKOFF = [30, 60, 120, 240, 300];
 
-interface PersistedRuntimeState {
-  gameState: GameState;
-  fdiScreen: FdiScreen;
-  fdiDismissed: boolean;
-}
-
-function applyCalculationPatch(
-  current: Settings,
-  calcPatch: NonNullable<Settings['calculation']> | Record<string, unknown>,
-): Settings {
-  const patch = calcPatch as {
-    fatigueTarget?: number;
-    fatiguePresets?: number[];
-    fatigueTargets?: Partial<Record<'1' | '2' | '3' | '4', number | null>>;
-  };
-  const cur = current.calculation;
+function emptyRuntime(): Runtime {
   return {
-    ...current,
-    calculation: {
-      fatigueTarget: patch.fatigueTarget ?? cur.fatigueTarget,
-      fatiguePresets: patch.fatiguePresets ?? cur.fatiguePresets,
-      fatigueTargets: {
-        '1': patch.fatigueTargets?.['1'] !== undefined ? patch.fatigueTargets['1'] : cur.fatigueTargets['1'],
-        '2': patch.fatigueTargets?.['2'] !== undefined ? patch.fatigueTargets['2'] : cur.fatigueTargets['2'],
-        '3': patch.fatigueTargets?.['3'] !== undefined ? patch.fatigueTargets['3'] : cur.fatigueTargets['3'],
-        '4': patch.fatigueTargets?.['4'] !== undefined ? patch.fatigueTargets['4'] : cur.fatigueTargets['4'],
-      },
-    },
+    session: { id: '', initialized: false }, slots: {}, manual: [],
+    game: createInitialGameState(), tabId: null, screen: 'unknown', dismissed: false,
   };
 }
 
 export default defineBackground(() => {
-  let gameState: GameState = createInitialGameState();
-  let fdiScreen: FdiScreen = 'unknown';
-  let fdiDismissed = false;
+  let state = emptyRuntime();
+  let cfg: ExtensionLocalConfig;
+  let bundle: ReturnType<typeof computeAllTimers>;
+  let fdi: FdiEvaluation;
+  let lastFdiTab: number | null = null;
   let collectorActive = false;
   let collectorError: string | null = null;
-  let activeTabId: number | null = null;
-  let lastSentTimerSignature = '';
-  let manualTimers: CentralTimer[] = [];
-  let flushing = false;
-  let persistQueue: Promise<void> = Promise.resolve();
+  let active: Runtime | undefined;
+  let configWrites = Promise.resolve();
 
-  async function restoreRuntimeState(): Promise<void> {
-    try {
-      const stored = await chrome.storage.local.get(RUNTIME_STATE_KEY);
-      const raw = stored[RUNTIME_STATE_KEY] as Partial<PersistedRuntimeState> | undefined;
-      if (!raw || typeof raw !== 'object') return;
-      if (raw.gameState && typeof raw.gameState === 'object') {
-        gameState = { ...createInitialGameState(), ...raw.gameState };
+  function connected() {
+    return Boolean(cfg.serverUrl && cfg.deviceToken);
+  }
+
+  function save(patch: Partial<ExtensionLocalConfig>) {
+    const previous = cfg;
+    cfg = { ...cfg, ...patch };
+    const next = cfg;
+    const task = configWrites.then(async () => { await saveExtensionConfig(previous, next); });
+    configWrites = task.catch(() => {});
+    return task;
+  }
+
+  function notify(settings = false) {
+    void chrome.runtime.sendMessage({ type: 'view-changed', settings }).catch(() => {});
+  }
+
+  function updateFdi() {
+    const next = evaluateFdi(state.game, bundle, cfg.fdiSettings, state.screen, state.dismissed);
+    const tab = state.tabId;
+    if (tab !== null && (tab !== lastFdiTab || !dequal(fdi, next))) {
+      lastFdiTab = tab;
+      void chrome.tabs.sendMessage(tab, { type: 'fdiSnapshot', fdi: next }).catch(() => {
+        if (lastFdiTab === tab) lastFdiTab = null;
+      });
+    }
+    fdi = next;
+  }
+
+  function calculate() {
+    bundle = computeAllTimers(state.game, cfg.cloudSettings.calculation);
+    updateFdi();
+  }
+
+  // 新ゲームの識別子はブラウザセッション内だけ共有し、常駐再起動では引き継ぐ。
+  async function start(tabId: number | null) {
+    const { masterShips, masterMissions, masterGears } = state.game;
+    state = emptyRuntime();
+    state.tabId = tabId;
+    state.game = { ...state.game, masterShips, masterMissions, masterGears };
+    state.session.id = crypto.randomUUID();
+    lastFdiTab = null;
+    await chrome.storage.session.set({
+      [SESSION]: { id: state.session.id, url: cfg.serverUrl, token: cfg.deviceToken },
+    });
+    void chrome.alarms.clear(RETRY);
+  }
+
+  async function boot() {
+    const [config, stored, session] = await Promise.all([
+      loadExtensionConfig(), restore(), chrome.storage.session.get(SESSION),
+    ]);
+    cfg = config;
+    const stamp = session[SESSION];
+    if (stored) {
+      if (stamp && stamp.id === stored.session.id && stamp.url === cfg.serverUrl && stamp.token === cfg.deviceToken) {
+        state = stored;
+      } else {
+        const { masterShips, masterMissions, masterGears } = stored.game;
+        state.game = { ...state.game, masterShips, masterMissions, masterGears };
       }
-      if (typeof raw.fdiScreen === 'string' && VALID_FDI_SCREENS.has(raw.fdiScreen as FdiScreen)) {
-        fdiScreen = raw.fdiScreen as FdiScreen;
-      }
-      if (typeof raw.fdiDismissed === 'boolean') {
-        fdiDismissed = raw.fdiDismissed;
-      }
-    } catch {
-      // ignore storage read errors
+    }
+    calculate();
+    if (state.session.retryAt && state.session.retryAt > Date.now()) {
+      await chrome.alarms.create(RETRY, { when: state.session.retryAt });
+    } else if (state.session.id) {
+      kick();
     }
   }
 
-  function persistRuntimeState(): Promise<void> {
-    const payload: PersistedRuntimeState = { gameState, fdiScreen, fdiDismissed };
-    persistQueue = persistQueue
-      .then(() => chrome.storage.local.set({ [RUNTIME_STATE_KEY]: payload }))
-      .catch(() => {
-        // ignore storage write errors
-      });
-    return persistQueue;
+  function compare(timer: CentralTimer, fresh: boolean) {
+    if (!connected() || !state.session.id) return;
+    stage(state.slots, timer, state.session.initialized, cfg.cloudSettings.hideBuildName, fresh);
   }
 
-  const runtimeReady = restoreRuntimeState();
+  function updateCalculation() {
+    calculate();
+    for (const t of bundle.timers) if (t.kind === 'fatigue') compare(t, false);
+  }
 
-  function notifyViewsChanged(): void {
-    chrome.runtime.sendMessage({ type: 'view-changed' }).catch(() => {
-      // ignore when no UI is open
+  async function observe(tabId: number, observation: ObservedApi) {
+    const login = observation.api === 'api_start2' || observation.api === 'api_start2/getData';
+    const firstPort = observation.api === 'api_port/port' &&
+      (!state.session.id || (state.tabId !== null && state.tabId !== tabId));
+    const newGame = login || firstPort;
+    if (!newGame && state.tabId !== null && state.tabId !== tabId) return;
+    if (newGame) await start(tabId);
+    const before = state.game;
+    collectorActive = true;
+    collectorError = null;
+    const previous = bundle;
+    state.tabId = tabId;
+    state.game = applyGameObservation(before, observation);
+    const screen = nextFdiScreen(state.screen, observation.api);
+    state.screen = screen.screen;
+    if (screen.resetDismissed) state.dismissed = false;
+    calculate();
+    const observed = observedSlots(before, state.game);
+    for (const timer of bundle.timers) {
+      const fresh = observed.has(timer.id);
+      const prior = previous.timers.find(t => t.id === timer.id);
+      if (fresh || (!newGame && prior && !sameTimer(prior, timer, false))) compare(timer, fresh);
+    }
+    await persist(state);
+    notify(newGame);
+    kick();
+  }
+
+  async function initialize(current: Runtime, data: StatusSnapshot) {
+    const observed = Object.values(current.slots).flatMap(s => s.next ? [s.next] : []);
+    current.slots = {};
+    current.manual = data.timers.filter(t => t.kind === 'manual');
+    for (const timer of data.timers) {
+      if (timer.kind !== 'manual') current.slots[timer.id] = { current: timer };
+    }
+    current.session = { id: current.session.id, initialized: true,
+      manualRevision: data.manualRevision, settingsRevision: data.settingsRevision };
+    const changed = !dequal(cfg.cloudSettings.calculation, data.settings.calculation);
+    const saved = save({ cloudSettings: data.settings });
+    if (changed) calculate();
+    for (const timer of observed) {
+      const latest = changed && timer.kind === 'fatigue' ? bundle.timers.find(t => t.id === timer.id) : undefined;
+      compare(latest && latest.state !== 'pending' ? latest : timer, true);
+    }
+    await saved;
+    if (state !== current) return;
+    await persist(current);
+    if (current === state) notify(true);
+  }
+
+  function kick() {
+    void flush().catch(err => {
+      collectorError = err instanceof Error ? err.message : String(err);
+      notify(true);
     });
   }
 
-  async function buildAndPushFdi(tabId?: number): Promise<ReturnType<typeof evaluateFdi>> {
-    const cfg = await loadExtensionConfig();
-    const bundle = computeAllTimers(gameState, cfg.cloudSettings.calculation);
-    const fdi = evaluateFdi(gameState, bundle, cfg.fdiSettings, fdiScreen, fdiDismissed);
-    const targetTab = tabId ?? activeTabId;
-    if (targetTab !== null) {
-      chrome.tabs.sendMessage(targetTab, { type: 'fdiSnapshot', fdi }).catch(() => {
-        // ignore if content script not present
-      });
-    }
-    return fdi;
-  }
-
-  async function enqueueTimersIfChanged(
-    timers: CentralTimer[],
-    observedAt: number | null,
-    reason: UpdateReason,
-  ): Promise<void> {
-    const sig = JSON.stringify(
-      timers.map((t) => ({ id: t.id, state: t.state, endAt: t.endAt, events: t.events })),
-    );
-    if (reason === 'observation' && sig === lastSentTimerSignature) {
-      return;
-    }
-    lastSentTimerSignature = sig;
-
-    const sequence = await allocateNextSequence();
-    const record: PendingBatchRecord = {
-      sequence,
-      observedAt,
-      reason,
-      timers,
-      status: 'queued',
-      attempts: 0,
-      nextTryAt: Date.now(),
-      lastError: null,
-    };
-    await putPendingBatch(record);
-    await appendSyncHistory({
-      sequence,
-      observedAt,
-      reason,
-      status: 'queued',
-      timerCount: timers.length,
-      updatedAt: Date.now(),
-    });
-    void flushPendingBatches();
-  }
-
-  async function flushPendingBatches(): Promise<void> {
-    if (flushing) return;
-    flushing = true;
+  async function flush() {
+    const current = state;
+    if (!connected() || !current.session.id || active === current) return;
+    const { retryAt, error } = current.session;
+    if (error && (!retryAt || retryAt > Date.now())) return;
+    if (current.session.initialized && !Object.values(current.slots).some(s => s.next || s.sending)) return;
+    active = current;
+    const { serverUrl, deviceToken } = cfg;
     try {
-      const cfg = await loadExtensionConfig();
-      if (!cfg.serverUrl || !cfg.deviceToken) {
-        return;
-      }
-      const pending = await listPendingBatches();
-      const now = Date.now();
-      const due = pending.filter((p) => p.status !== 'failed' && p.nextTryAt <= now).slice(0, 25);
-      if (due.length === 0) {
-        const nextWait = pending.find((p) => p.status !== 'failed');
-        if (nextWait) {
-          chrome.alarms.create(RETRY_ALARM_NAME, { when: Math.max(Date.now() + 1000, nextWait.nextTryAt) });
+      if (!current.session.initialized) {
+        const beforeSettings = cfg.cloudSettings;
+        const beforeManual = current.manual;
+        const data = await fetchStatus(serverUrl, deviceToken);
+        if (state !== current) return;
+        // 初回取得中に完了した操作を古い応答で巻き戻さない。
+        if (beforeSettings !== cfg.cloudSettings) data.settings = cfg.cloudSettings;
+        if (beforeManual !== current.manual) {
+          data.timers = data.timers.filter(t => t.kind !== 'manual').concat(current.manual);
         }
-        return;
+        await initialize(current, data);
       }
-
-      for (const item of due) {
-        await putPendingBatch({ ...item, status: 'sending' });
+      while (state === current) {
+        const timers = beginBatch(current.slots);
+        if (!timers.length) break;
+        await persist(current);
+        if (state !== current) return;
+        notify();
+        const { manualRevision, settingsRevision } = current.session;
+        const beforeSettings = cfg.cloudSettings;
+        const beforeManual = current.manual;
+        const result = await sendTimerBatch(serverUrl, deviceToken, { timers, settingsRevision, manualRevision });
+        if (state !== current) return;
+        settle(current.slots, result, cfg.cloudSettings.hideBuildName);
+        const settings = beforeSettings === cfg.cloudSettings ? result.settings : undefined;
+        const manual = beforeManual === current.manual ? result.manual : undefined;
+        current.session = { id: current.session.id, initialized: true,
+          settingsRevision: beforeSettings === cfg.cloudSettings ? result.settingsRevision : settingsRevision,
+          manualRevision: beforeManual === current.manual ? result.manualRevision : manualRevision };
+        if (manual) current.manual = manual;
+        if (settings) await applySettings(settings);
+        if (state !== current) return;
+        await persist(current);
+        if (state === current) notify(Boolean(settings || manual || error));
       }
-      notifyViewsChanged();
-
-      try {
-        const res = await sendTimerBatch(cfg.serverUrl, cfg.deviceToken, {
-          updates: due.map((d) => ({
-            sequence: d.sequence,
-            observedAt: d.observedAt,
-            reason: d.reason,
-            timers: d.timers,
-          })),
-        });
-
-        for (const receipt of res.results) {
-          const orig = due.find((d) => d.sequence === receipt.sequence);
-          if (!orig) continue;
-          if ((receipt.status === 'accepted' || receipt.status === 'duplicate') && receipt.alarmArmed) {
-            await deletePendingBatch(receipt.sequence);
-            await appendSyncHistory({
-              sequence: receipt.sequence,
-              observedAt: orig.observedAt,
-              reason: orig.reason,
-              status: 'confirmed',
-              timerCount: orig.timers.length,
-              updatedAt: receipt.receivedAt,
-            });
-            await setKv('lastSyncedAt', receipt.receivedAt);
-          } else {
-            const errMsg = receipt.error?.message ?? 'Alarm 未確定';
-            await putPendingBatch({
-              ...orig,
-              status: 'failed',
-              attempts: orig.attempts + 1,
-              lastError: errMsg,
-            });
-            await appendSyncHistory({
-              sequence: receipt.sequence,
-              observedAt: orig.observedAt,
-              reason: orig.reason,
-              status: receipt.alarmArmed ? 'failed' : 'unconfirmed',
-              timerCount: orig.timers.length,
-              updatedAt: Date.now(),
-              error: errMsg,
-            });
-          }
-        }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        for (const item of due) {
-          const attempts = item.attempts + 1;
-          const delay = Math.min(300_000, 2000 * 2 ** Math.min(attempts, 6));
-          await putPendingBatch({
-            ...item,
-            status: 'retrying',
-            attempts,
-            nextTryAt: Date.now() + delay,
-            lastError: msg,
-          });
-          await appendSyncHistory({
-            sequence: item.sequence,
-            observedAt: item.observedAt,
-            reason: item.reason,
-            status: 'retrying',
-            timerCount: item.timers.length,
-            updatedAt: Date.now(),
-            error: msg,
-          });
-        }
-        chrome.alarms.create(RETRY_ALARM_NAME, { delayInMinutes: 0.1 });
-      }
-      notifyViewsChanged();
+    } catch (err) {
+      if (state !== current) return;
+      const attempts = (current.session.attempts ?? 0) + 1;
+      const transient = err instanceof CloudApiError
+        ? err.code !== 'invalid_response' && (err.status === 408 || err.status === 429 || err.status >= 500)
+        : err instanceof TypeError || (err instanceof DOMException && err.name === 'TimeoutError');
+      const wait = transient ? BACKOFF[attempts - 1] : undefined;
+      const until = wait ? Math.max(Date.now() + wait * 1000, err instanceof CloudApiError ? err.retryAt ?? 0 : 0) : undefined;
+      current.session = { ...current.session, attempts, retryAt: until,
+        error: err instanceof Error ? err.message : String(err) };
+      if (until) await chrome.alarms.create(RETRY, { when: until });
+      await persist(current);
+      if (state === current) notify(true);
     } finally {
-      flushing = false;
+      if (active === current) active = undefined;
     }
   }
 
-  async function buildViewSnapshot(): Promise<ExtensionViewSnapshot> {
-    const cfg = await loadExtensionConfig();
-    const bundle = computeAllTimers(gameState, cfg.cloudSettings.calculation);
-    const fdiEvaluation = evaluateFdi(gameState, bundle, cfg.fdiSettings, fdiScreen, fdiDismissed);
-    const pending = await listPendingBatches();
-    const history = await listSyncHistory();
-    const lastSyncedAt = await getKv<number>('lastSyncedAt');
-    const connected = Boolean(cfg.serverUrl && cfg.deviceToken);
-
-    let syncStatus: ReservationSyncStatus = connected ? 'confirmed' : 'unconfirmed';
-    if (pending.some((p) => p.status === 'sending')) syncStatus = 'sending';
-    else if (pending.some((p) => p.status === 'failed')) syncStatus = 'failed';
-    else if (pending.some((p) => p.status === 'retrying')) syncStatus = 'retrying';
-    else if (pending.some((p) => p.status === 'queued')) syncStatus = 'queued';
-    else if (!lastSyncedAt) syncStatus = 'unconfirmed';
-
-    const timerStatuses: Record<TimerKind, ReservationSyncStatus> = {
-      expedition: syncStatus,
-      repair: syncStatus,
-      build: syncStatus,
-      akashi: syncStatus,
-      fatigue: syncStatus,
-      manual: connected ? 'confirmed' : 'unconfirmed',
-    };
-
-    return {
-      connected,
-      serverUrl: cfg.serverUrl,
-      collectorActive,
-      collectorError,
-      lastObservedAt: gameState.lastObservedAt,
-      lastSyncedAt,
-      syncStatus,
-      pendingCount: pending.length,
-      timers: bundle.timers,
-      akashiDetails: bundle.akashiDetails,
-      fatigueDetails: bundle.fatigueDetails,
-      gameState,
-      fdiSettings: cfg.fdiSettings,
-      fdiEvaluation,
-      cloudSettings: cfg.cloudSettings,
-      timeMode: cfg.timeMode,
-      history,
-      manualTimers,
-      timerStatuses,
-    };
-  }
-
-  chrome.alarms.onAlarm.addListener((alarm) => {
-    if (alarm.name === RETRY_ALARM_NAME) {
-      void runtimeReady.then(() => flushPendingBatches());
-    }
+  const ready = boot();
+  chrome.alarms.onAlarm.addListener(alarm => {
+    if (alarm.name === RETRY) void ready.then(kick);
   });
 
-  chrome.runtime.onConnect.addListener((port) => {
-    if (port.name === 'keep-alive') {
-      port.onMessage.addListener(() => {
-        // keep-alive ping
-      });
-    }
-  });
-
-  chrome.runtime.onMessage.addListener((msg: ExtensionMessage, _sender, sendResponse) => {
-    void (async () => {
-      await runtimeReady;
-      switch (msg.type) {
-        case 'collector': {
-          collectorActive = msg.active;
-          collectorError = msg.error ?? null;
-          notifyViewsChanged();
-          sendResponse({ ok: true });
-          return;
-        }
-        case 'enqueue': {
-          activeTabId = msg.tabId;
-          gameState = applyGameObservation(gameState, msg.observation);
-          const screenNext = nextFdiScreen(fdiScreen, msg.observation.api);
-          fdiScreen = screenNext.screen;
-          if (screenNext.resetDismissed) {
-            fdiDismissed = false;
-          }
-          await persistRuntimeState();
-          const cfg = await loadExtensionConfig();
-          const bundle = computeAllTimers(gameState, cfg.cloudSettings.calculation);
-          await buildAndPushFdi(msg.tabId);
-          await enqueueTimersIfChanged(bundle.timers, gameState.lastObservedAt, 'observation');
-          notifyViewsChanged();
-          sendResponse({ ok: true });
-          return;
-        }
-        case 'fdi-read': {
-          const fdi = await buildAndPushFdi();
-          sendResponse({ ok: true, fdi });
-          return;
-        }
-        case 'fdi-dismiss': {
-          fdiDismissed = true;
-          await persistRuntimeState();
-          await buildAndPushFdi();
-          notifyViewsChanged();
-          sendResponse({ ok: true });
-          return;
-        }
-        case 'fdi-settings': {
-          const cfg = await loadExtensionConfig();
-          await saveExtensionConfig({
-            fdiSettings: { ...cfg.fdiSettings, ...msg.patch },
-          });
-          await buildAndPushFdi();
-          notifyViewsChanged();
-          sendResponse({ ok: true });
-          return;
-        }
-        case 'view-read': {
-          const snapshot = await buildViewSnapshot();
-          sendResponse({ ok: true, snapshot });
-          return;
-        }
-        case 'retry-sync': {
-          const pending = await listPendingBatches();
-          for (const p of pending) {
-            await putPendingBatch({ ...p, status: 'queued', nextTryAt: Date.now() });
-          }
-          await flushPendingBatches();
-          sendResponse({ ok: true });
-          return;
-        }
-        case 'set-time-mode': {
-          await saveExtensionConfig({ timeMode: msg.mode });
-          notifyViewsChanged();
-          sendResponse({ ok: true });
-          return;
-        }
-        case 'configure-server': {
-          if (!isValidServerUrl(msg.serverUrl)) {
-            sendResponse({ ok: false, error: 'URL は https://*.workers.dev または localhost のみ指定できます' });
-            return;
-          }
-          if (!isValidDeviceToken(msg.deviceToken)) {
-            sendResponse({ ok: false, error: 'デバイストークンは32〜200文字の英数字・ハイフン・アンダースコアで入力してください' });
-            return;
-          }
-          await saveExtensionConfig({
-            serverUrl: msg.serverUrl.trim(),
-            deviceToken: msg.deviceToken.trim(),
-          });
-          try {
-            const settings = await fetchSettings(msg.serverUrl.trim(), msg.deviceToken.trim());
-            await saveExtensionConfig({ cloudSettings: settings });
-            const manual = await listManualTimers(msg.serverUrl.trim(), msg.deviceToken.trim());
-            manualTimers = manual.timers;
-          } catch (err) {
-            sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) });
-            return;
-          }
-          notifyViewsChanged();
-          sendResponse({ ok: true });
-          return;
-        }
-        case 'patch-cloud-settings': {
-          const cfg = await loadExtensionConfig();
-          const isCalculationOnly =
-            msg.patch.calculation !== undefined &&
-            msg.patch.offsetSec === undefined &&
-            msg.patch.hideBuildName === undefined &&
-            msg.patch.providers === undefined &&
-            msg.patch.categories === undefined;
-          if (!cfg.serverUrl || !cfg.deviceToken) {
-            if (!isCalculationOnly || !msg.patch.calculation) {
-              sendResponse({ ok: false, error: '中央サーバーが未設定です' });
-              return;
-            }
-            const updated = applyCalculationPatch(cfg.cloudSettings, msg.patch.calculation);
-            await saveExtensionConfig({ cloudSettings: updated });
-            const bundle = computeAllTimers(gameState, updated.calculation);
-            await buildAndPushFdi();
-            await enqueueTimersIfChanged(bundle.timers, gameState.lastObservedAt, 'settings');
-            notifyViewsChanged();
-            sendResponse({ ok: true, data: updated });
-            return;
-          }
-          try {
-            const updated = await patchSettings(cfg.serverUrl, cfg.deviceToken, msg.patch);
-            await saveExtensionConfig({ cloudSettings: updated });
-            if (msg.patch.calculation) {
-              const bundle = computeAllTimers(gameState, updated.calculation);
-              await buildAndPushFdi();
-              await enqueueTimersIfChanged(bundle.timers, gameState.lastObservedAt, 'settings');
-            }
-            notifyViewsChanged();
-            sendResponse({ ok: true, data: updated });
-          } catch (err) {
-            sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) });
-          }
-          return;
-        }
-        case 'refresh-cloud-settings': {
-          const cfg = await loadExtensionConfig();
-          if (!cfg.serverUrl || !cfg.deviceToken) {
-            sendResponse({ ok: false, error: '中央サーバーが未設定です' });
-            return;
-          }
-          try {
-            const settings = await fetchSettings(cfg.serverUrl, cfg.deviceToken);
-            await saveExtensionConfig({ cloudSettings: settings });
-            notifyViewsChanged();
-            sendResponse({ ok: true, data: settings });
-          } catch (err) {
-            sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) });
-          }
-          return;
-        }
-        case 'manual-list': {
-          const cfg = await loadExtensionConfig();
-          if (!cfg.serverUrl || !cfg.deviceToken) {
-            sendResponse({ ok: false, error: '中央サーバーが未設定です' });
-            return;
-          }
-          try {
-            const res = await listManualTimers(cfg.serverUrl, cfg.deviceToken);
-            manualTimers = res.timers;
-            notifyViewsChanged();
-            sendResponse({ ok: true, data: res.timers });
-          } catch (err) {
-            sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) });
-          }
-          return;
-        }
-        case 'manual-create': {
-          const cfg = await loadExtensionConfig();
-          if (!cfg.serverUrl || !cfg.deviceToken) {
-            sendResponse({ ok: false, error: '中央サーバーが未設定です' });
-            return;
-          }
-          try {
-            await createManualTimer(cfg.serverUrl, cfg.deviceToken, {
-              requestId: msg.requestId,
-              name: msg.name,
-              endAt: msg.endAt,
-            });
-            const res = await listManualTimers(cfg.serverUrl, cfg.deviceToken);
-            manualTimers = res.timers;
-            notifyViewsChanged();
-            sendResponse({ ok: true });
-          } catch (err) {
-            sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) });
-          }
-          return;
-        }
-        case 'manual-cancel': {
-          const cfg = await loadExtensionConfig();
-          if (!cfg.serverUrl || !cfg.deviceToken) {
-            sendResponse({ ok: false, error: '中央サーバーが未設定です' });
-            return;
-          }
-          try {
-            await cancelManualTimer(cfg.serverUrl, cfg.deviceToken, msg.id);
-            const res = await listManualTimers(cfg.serverUrl, cfg.deviceToken);
-            manualTimers = res.timers;
-            notifyViewsChanged();
-            sendResponse({ ok: true });
-          } catch (err) {
-            sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) });
-          }
-          return;
-        }
-        case 'notify-test': {
-          const cfg = await loadExtensionConfig();
-          if (!cfg.serverUrl || !cfg.deviceToken) {
-            sendResponse({ ok: false, error: '中央サーバーが未設定です' });
-            return;
-          }
-          try {
-            const res = await sendNotifyTest(cfg.serverUrl, cfg.deviceToken, {
-              provider: msg.provider ?? 'all',
-            });
-            sendResponse({ ok: true, data: res });
-          } catch (err) {
-            sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) });
-          }
-          return;
-        }
-        case 'create-invite': {
-          const cfg = await loadExtensionConfig();
-          if (!cfg.serverUrl || !cfg.deviceToken) {
-            sendResponse({ ok: false, error: '中央サーバーが未設定です' });
-            return;
-          }
-          try {
-            const res = await createInvite(cfg.serverUrl, cfg.deviceToken);
-            sendResponse({ ok: true, data: res });
-          } catch (err) {
-            sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) });
-          }
-          return;
-        }
+  async function applySettings(settings: Settings) {
+    if (dequal(settings, cfg.cloudSettings)) return;
+    const previous = cfg.cloudSettings;
+    const saved = save({ cloudSettings: settings });
+    if (!dequal(previous.calculation, settings.calculation)) updateCalculation();
+    for (const [id, slot] of Object.entries(state.slots)) {
+      const t = slot.current;
+      if (!t || t.kind === 'manual') continue;
+      const rescheduled = settings.categories[t.kind] !== previous.categories[t.kind] ||
+        ((t.kind === 'repair' || t.kind === 'expedition') && settings.offsetSec !== previous.offsetSec);
+      if (rescheduled) {
+        const { notifyAt: _, ...timer } = t;
+        state.slots[id] = { ...slot, current: timer };
       }
-    })();
+    }
+    await saved;
+  }
+
+  async function handle(msg: ExtensionMessage) {
+    await ready;
+    const current = state;
+    const { serverUrl, deviceToken } = cfg;
+    function checkSession() {
+      if (state !== current) throw new Error('ゲームまたは接続先が変更されました');
+    }
+    switch (msg.type) {
+      case 'collector':
+        collectorActive = msg.active;
+        collectorError = msg.error ?? null;
+        notify();
+        break;
+      case 'enqueue':
+        await observe(msg.tabId, msg.observation);
+        break;
+      case 'fdi-read':
+        return { ok: true, fdi };
+      case 'fdi-dismiss':
+        state.dismissed = true;
+        updateFdi();
+        await persist(state);
+        notify();
+        break;
+      case 'fdi-settings':
+        await save({ fdiSettings: { ...cfg.fdiSettings, ...msg.patch } });
+        updateFdi();
+        notify(true);
+        break;
+      case 'view-read':
+        return { ok: true, snapshot: buildView(msg.view, state, cfg, bundle, fdi, collectorActive, collectorError) };
+      case 'retry-sync':
+        if (state.session.retryAt && state.session.retryAt > Date.now()) {
+          throw new Error('再試行の待機中です');
+        }
+        state.session = { ...state.session, error: undefined, attempts: 0, retryAt: undefined };
+        await persist(state);
+        kick();
+        break;
+      case 'set-time-mode':
+        await save({ timeMode: msg.mode });
+        notify();
+        break;
+      case 'set-nosaki-target': {
+        const { slot, target } = msg;
+        if (!Number.isInteger(slot) || slot < 1 || slot > 4 || !hasNosaki(state.game, slot)) {
+          throw new Error('対象艦隊に野埼が配置されていません');
+        }
+        if (target !== null && (!Number.isInteger(target) || target < 0 || target > 54)) {
+          throw new Error('目標値は0〜54の整数で指定してください');
+        }
+        const nosakiTargets = { ...state.game.nosakiTargets };
+        if (target === null) delete nosakiTargets[slot];
+        else nosakiTargets[slot] = target;
+        state.game = { ...state.game, nosakiTargets };
+        updateCalculation();
+        await persist(state);
+        notify();
+        kick();
+        break;
+      }
+      case 'configure-server': {
+        const url = msg.serverUrl.trim();
+        const token = msg.deviceToken.trim();
+        if (!isValidServerUrl(url)) throw new Error('URL は https://*.workers.dev または localhost のみ指定できます');
+        if (!isValidDeviceToken(token)) throw new Error('デバイストークンの形式が不正です');
+        const sameConnection = url === serverUrl && token === deviceToken;
+        if (sameConnection && current.session.initialized) {
+          if (current.session.error) throw new Error(current.session.error);
+          return { ok: true, data: cfg.cloudSettings };
+        }
+        const data = await fetchStatus(url, token);
+        checkSession();
+        const keepGame = !connected() || sameConnection;
+        const saving = save({ serverUrl: url, deviceToken: token, cloudSettings: data.settings });
+        await start(current.tabId);
+        if (keepGame) {
+          state.game = current.game;
+          state.screen = current.screen;
+          state.dismissed = current.dismissed;
+        }
+        calculate();
+        if (keepGame && current.session.id) {
+          const known = observedSlots(createInitialGameState(), current.game);
+          for (const t of bundle.timers) if (known.has(t.id)) compare(t, true);
+        }
+        const configured = state;
+        await saving;
+        if (configured !== state) throw new Error('ゲームが変更されました');
+        await initialize(state, data);
+        kick();
+        return { ok: true, data: data.settings };
+      }
+      case 'patch-cloud-settings': {
+        let settings: Settings;
+        if (!connected()) {
+          if (!msg.patch.calculation || Object.keys(msg.patch).length !== 1) throw new Error('中央サーバーが未設定です');
+          settings = { ...cfg.cloudSettings,
+            calculation: mergeCalculationPatch(cfg.cloudSettings.calculation, msg.patch.calculation) };
+        } else {
+          const { calculation, categories, providers, ...rest } = msg.patch;
+          const old = cfg.cloudSettings;
+          const candidate = {
+            ...old, ...rest, calculation: mergeCalculationPatch(old.calculation, calculation),
+            categories: { ...old.categories, ...categories }, providers: { ...old.providers, ...providers },
+          };
+          if (state.session.initialized && dequal(old, candidate)) return { ok: true, data: old };
+          settings = await patchSettings(serverUrl, deviceToken, msg.patch);
+          checkSession();
+        }
+        await applySettings(settings);
+        await persist(state);
+        notify(true);
+        kick();
+        return { ok: true, data: settings };
+      }
+      case 'manual-list':
+      case 'manual-create':
+      case 'manual-cancel': {
+        if (!connected()) throw new Error('中央サーバーが未設定です');
+        if (msg.type === 'manual-list') {
+          const data = await listManualTimers(serverUrl, deviceToken);
+          checkSession();
+          state.manual = data.timers;
+        } else if (msg.type === 'manual-create') {
+          const timer = await createManualTimer(serverUrl, deviceToken, {
+            requestId: msg.requestId, name: msg.name, endAt: msg.endAt,
+          });
+          checkSession();
+          state.manual = state.manual.filter(t => t.id !== timer.id).concat(timer);
+        } else {
+          await cancelManualTimer(serverUrl, deviceToken, msg.id);
+          checkSession();
+          state.manual = state.manual.filter(t => t.id !== msg.id);
+        }
+        await persist(state);
+        notify(true);
+        break;
+      }
+      case 'notify-test':
+        if (!connected()) throw new Error('中央サーバーが未設定です');
+        return { ok: true, data: await sendNotifyTest(serverUrl, deviceToken, { provider: msg.provider ?? 'all' }) };
+      case 'create-invite':
+        if (!connected()) throw new Error('中央サーバーが未設定です');
+        return { ok: true, data: await createInvite(serverUrl, deviceToken) };
+    }
+    return { ok: true };
+  }
+
+  chrome.runtime.onMessage.addListener((msg: ExtensionMessage, _sender, respond) => {
+    void handle(msg).then(respond, err => respond({ ok: false, error: err instanceof Error ? err.message : String(err) }));
     return true;
   });
 });

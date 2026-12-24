@@ -1,5 +1,6 @@
 import * as v from 'valibot';
-import { ApiErrorDetailSchema } from './errors.ts';
+import { dequal } from 'dequal/lite';
+import { SettingsSchema } from './settings.ts';
 
 export const TimerKindSchema = v.picklist([
   'expedition',
@@ -19,9 +20,6 @@ export const TimerStateSchema = v.picklist([
   'cancelled',
 ]);
 export type TimerState = v.InferOutput<typeof TimerStateSchema>;
-
-export const UpdateReasonSchema = v.picklist(['observation', 'settings']);
-export type UpdateReason = v.InferOutput<typeof UpdateReasonSchema>;
 
 const UnixMsSchema = v.pipe(v.number(), v.integer(), v.minValue(0));
 
@@ -72,33 +70,45 @@ export const CentralTimerSchema = v.pipe(
 );
 export type CentralTimer = v.InferOutput<typeof CentralTimerSchema>;
 
-export const TimerUpdateItemSchema = v.object({
-  sequence: v.pipe(v.number(), v.integer(), v.minValue(1)),
-  observedAt: v.nullable(UnixMsSchema),
-  reason: UpdateReasonSchema,
-  timers: v.pipe(v.array(CentralTimerSchema), v.minLength(1), v.maxLength(32)),
-});
-export type TimerUpdateItem = v.InferOutput<typeof TimerUpdateItemSchema>;
+// 配信時刻や観測メタデータはゲーム側の変更に含めない。
+export function sameTimer(a: CentralTimer, b: CentralTimer, hideBuildName: boolean): boolean {
+  return a.id === b.id && a.kind === b.kind && a.slot === b.slot &&
+    (a.name === b.name || (hideBuildName && a.kind === 'build')) &&
+    a.state === b.state && a.startAt === b.startAt && a.endAt === b.endAt &&
+    dequal(a.events, b.events);
+}
 
-export const TimerUpdateBatchSchema = v.object({
-  updates: v.pipe(v.array(TimerUpdateItemSchema), v.minLength(1), v.maxLength(25)),
-});
+export const TimerUpdateBatchSchema = v.pipe(
+  v.object({
+    timers: v.pipe(v.array(CentralTimerSchema), v.minLength(1), v.maxLength(19)),
+    settingsRevision: v.optional(UnixMsSchema),
+    manualRevision: v.optional(UnixMsSchema),
+  }),
+  v.check(({ timers }) => new Set(timers.map(t => t.id)).size === timers.length &&
+    timers.every(t => t.kind !== 'manual' && t.state !== 'pending' && t.slot !== null &&
+      t.id === t.kind + ':' + t.slot && !(t.kind === 'expedition' && t.slot === 1) &&
+      Number.isSafeInteger(t.revision) &&
+      new Set(t.events.map(e => e.id)).size === t.events.length)),
+);
 export type TimerUpdateBatch = v.InferOutput<typeof TimerUpdateBatchSchema>;
 
-export const UpdateReceiptStatusSchema = v.picklist(['accepted', 'duplicate', 'rejected']);
-export type UpdateReceiptStatus = v.InferOutput<typeof UpdateReceiptStatusSchema>;
-
-export const UpdateReceiptSchema = v.object({
-  sequence: v.pipe(v.number(), v.integer(), v.minValue(1)),
-  status: UpdateReceiptStatusSchema,
-  receivedAt: UnixMsSchema,
-  alarmArmed: v.boolean(),
-  error: v.optional(ApiErrorDetailSchema),
-});
+// 受領済みの本文は送信元が持っている。競合時だけサーバーの現在値を返す。
+export const UpdateReceiptSchema = v.variant('status', [
+  v.object({
+    id: v.string(),
+    status: v.picklist(['accepted', 'duplicate']),
+    revision: v.pipe(v.number(), v.integer(), v.minValue(0)),
+    notifyAt: v.nullable(UnixMsSchema),
+  }),
+  v.object({ id: v.string(), status: v.literal('rejected'), timer: CentralTimerSchema }),
+]);
 export type UpdateReceipt = v.InferOutput<typeof UpdateReceiptSchema>;
 
 export const TimerBatchResponseSchema = v.object({
   results: v.array(UpdateReceiptSchema),
-  timers: v.array(CentralTimerSchema),
+  settingsRevision: UnixMsSchema,
+  manualRevision: UnixMsSchema,
+  settings: v.optional(SettingsSchema),
+  manual: v.optional(v.array(CentralTimerSchema)),
 });
 export type TimerBatchResponse = v.InferOutput<typeof TimerBatchResponseSchema>;

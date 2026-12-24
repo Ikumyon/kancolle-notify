@@ -59,7 +59,10 @@ async fn main() {
     let router = build_setup_router(SetupAppState {
         token,
         default_dir,
-        http_client: Client::new(),
+        http_client: Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("接続を初期化できませんでした"),
         sse_clients: Arc::new(AtomicUsize::new(0)),
     });
 

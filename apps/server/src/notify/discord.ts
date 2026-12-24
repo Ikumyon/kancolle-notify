@@ -1,6 +1,7 @@
 export interface ProviderSendResult {
   ok: boolean;
   permanent?: boolean;
+  uncertain?: boolean;
   retryAfterMs?: number;
   error?: string;
   messageId?: string;
@@ -25,6 +26,7 @@ export async function sendDiscordWebhook(
 ): Promise<ProviderSendResult> {
   try {
     const res = await fetch(webhookUrl, {
+      redirect: 'error',
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -58,6 +60,7 @@ export async function sendDiscordWebhook(
     return {
       ok: false,
       permanent: false,
+      uncertain: true,
       error: err instanceof Error ? err.message : String(err),
     };
   }

@@ -1,8 +1,8 @@
-use crate::config::{load_config, validate_device_token, LocalConfig};
+use crate::config::{validate_device_token, LocalConfig};
 use crate::platform::send_notification;
 use futures_util::{SinkExt, StreamExt};
 use kancolle_protocol::{
-    DaemonWsMessage, ServerWsMessage, Snapshot, CLOUD_HTTP_VERSION, PROTOCOL_HEADER,
+    DaemonWsMessage, ServerWsMessage, Snapshot, CLOUD_HTTP_VERSION, CLOUD_WS_VERSION, PROTOCOL_HEADER,
 };
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -15,11 +15,22 @@ use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
-const AUTH_ERROR: &str = "クラウド認証に失敗しました（HTTP 401）。「ローカル・OS統合」でサーバー URL と認証トークンを確認し、「保存して再接続」を押してください。";
+const AUTH_ERROR: &str = "クラウド認証に失敗しました。「接続設定」でサーバー URL と認証トークンを確認し、「保存して再接続」を押してください。";
+
+#[derive(Clone, Copy)]
+pub enum Change {
+    Daemon,
+    Config,
+    Connection,
+    Autostart,
+    AppId,
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DaemonSharedState {
+    #[serde(skip)]
+    pub config: LocalConfig,
     pub connected: bool,
     pub mode: String,
     pub pid: u32,
@@ -71,6 +82,7 @@ pub async fn join_device(
 ) -> Result<(String, String), String> {
     use kancolle_protocol::{DeviceJoinRequest, DeviceJoinResponse};
 
+    kancolle_protocol::validate_server_url(server_url)?;
     let request = DeviceJoinRequest::new(code, device_name)?;
 
     // 招待コードは一度しか使えないため、転送も自動再送もしない。
@@ -127,6 +139,7 @@ pub async fn cloud_request(
     if cfg.server_url.is_empty() || cfg.device_token.is_empty() {
         return Err("serverUrl または deviceToken が未設定です".to_string());
     }
+    kancolle_protocol::validate_server_url(&cfg.server_url)?;
     validate_device_token(&cfg.device_token)?;
     let url = format!("{}{}", cfg.server_url.trim_end_matches('/'), path);
     let mut req = client
@@ -157,18 +170,20 @@ pub async fn cloud_request(
 pub async fn run_ws_loop(
     base_dir: PathBuf,
     shared: SharedState,
-    events_tx: broadcast::Sender<String>,
+    events_tx: broadcast::Sender<Change>,
     is_temporary: bool,
     mut reconnect_rx: watch::Receiver<u64>,
 ) {
     let mut backoff_sec = 2u64;
     loop {
         reconnect_rx.borrow_and_update();
-        let cfg = load_config(&base_dir);
+        let cfg = shared.read().await.config.clone();
         let config_error = if cfg.server_url.is_empty() || cfg.device_token.is_empty() {
             Some("サーバー未設定")
         } else {
-            validate_device_token(&cfg.device_token).err()
+            kancolle_protocol::validate_server_url(&cfg.server_url)
+                .and_then(|()| validate_device_token(&cfg.device_token))
+                .err()
         };
         if let Some(error) = config_error {
             {
@@ -176,16 +191,11 @@ pub async fn run_ws_loop(
                 st.connected = false;
                 st.last_error = Some(error.to_string());
             }
-            let _ = events_tx.send("state".to_string());
-            tokio::select! {
-                _ = sleep(Duration::from_secs(5)) => {}
-                res = reconnect_rx.changed() => {
-                    if res.is_err() {
-                        break;
-                    }
-                    backoff_sec = 2;
-                }
+            let _ = events_tx.send(Change::Daemon);
+            if reconnect_rx.changed().await.is_err() {
+                return;
             }
+            backoff_sec = 2;
             continue;
         }
 
@@ -202,39 +212,36 @@ pub async fn run_ws_loop(
                 st.connected = false;
                 st.last_error = Some("接続先 URL が不正です".to_string());
             }
-            let _ = events_tx.send("state".to_string());
-            tokio::select! {
-                _ = sleep(Duration::from_secs(5)) => {}
-                res = reconnect_rx.changed() => {
-                    if res.is_err() {
-                        break;
-                    }
-                    backoff_sec = 2;
-                }
+            let _ = events_tx.send(Change::Daemon);
+            if reconnect_rx.changed().await.is_err() {
+                return;
             }
+            backoff_sec = 2;
             continue;
         };
         if let Ok(auth_val) = format!("Bearer {}", cfg.device_token).parse() {
             req.headers_mut().insert("Authorization", auth_val);
         }
-        if let Ok(proto_val) = CLOUD_HTTP_VERSION.to_string().parse() {
+        if let Ok(proto_val) = CLOUD_WS_VERSION.to_string().parse() {
             req.headers_mut().insert(PROTOCOL_HEADER, proto_val);
         }
 
         let mut reconnect_requested = false;
-        match connect_async(req).await {
-            Ok((ws_stream, _)) => {
+        let connection = tokio::select! {
+            res = reconnect_rx.changed() => {
+                if res.is_err() { return; }
                 backoff_sec = 2;
-                {
-                    let mut st = shared.write().await;
-                    st.connected = true;
-                    st.last_error = None;
-                }
-                let _ = events_tx.send("state".to_string());
-
+                continue;
+            }
+            result = connect_async(req) => result,
+        };
+        match connection {
+            Ok((ws_stream, _)) => {
+                let opened_at = tokio::time::Instant::now();
                 let (mut write, mut read) = ws_stream.split();
                 loop {
                     tokio::select! {
+                        biased;
                         res = reconnect_rx.changed() => {
                             if res.is_err() {
                                 return;
@@ -262,36 +269,38 @@ pub async fn run_ws_loop(
                                                     .unwrap_or_default().as_millis() as u64,
                                                 reason,
                                             });
-                                            let _ = events_tx.send("state".to_string());
+                                            let _ = events_tx.send(Change::Daemon);
                                             continue;
                                         }
                                     };
                                     match parsed {
                                         ServerWsMessage::Snapshot(snapshot) => {
-                                            shared.write().await.snapshot = Some(snapshot);
-                                            let _ = events_tx.send("snapshot".to_string());
+                                            let mut st = shared.write().await;
+                                            st.connected = true;
+                                            st.last_error = None;
+                                            st.snapshot = Some(snapshot);
+                                            let _ = events_tx.send(Change::Daemon);
                                         }
                                         ServerWsMessage::TimersUpdated { revision, timers } => {
                                             let mut st = shared.write().await;
                                             if let Some(snap) = st.snapshot.as_mut() {
-                                                snap.revision = revision;
-                                                snap.timers = timers;
+                                                snap.apply_timer_changes(revision, timers);
+                                                let _ = events_tx.send(Change::Daemon);
                                             }
-                                            let _ = events_tx.send("timers".to_string());
                                         }
                                         ServerWsMessage::SettingsUpdated { settings } => {
                                             let mut st = shared.write().await;
                                             if let Some(snap) = st.snapshot.as_mut() {
                                                 snap.settings = settings;
                                             }
-                                            let _ = events_tx.send("settings".to_string());
+                                            let _ = events_tx.send(Change::Daemon);
                                         }
                                         ServerWsMessage::DiagnosticsUpdated { diagnostics } => {
                                             let mut st = shared.write().await;
                                             if let Some(snap) = st.snapshot.as_mut() {
                                                 snap.diagnostics = diagnostics;
                                             }
-                                            let _ = events_tx.send("diagnostics".to_string());
+                                            let _ = events_tx.send(Change::Daemon);
                                         }
                                         ServerWsMessage::Notification {
                                             kind,
@@ -301,7 +310,7 @@ pub async fn run_ws_loop(
                                             ..
                                         } => {
                                             if !is_temporary {
-                                                let latest_cfg = load_config(&base_dir);
+                                                let latest_cfg = shared.read().await.config.clone();
                                                 let play_sound = !latest_cfg.local_notify.muted;
                                                 let custom_sound =
                                                     latest_cfg.local_notify.sounds.get(sound_kind.as_str()).map(|s| s.as_str());
@@ -317,7 +326,6 @@ pub async fn run_ws_loop(
                                                     custom_icon,
                                                 );
                                             }
-                                            let _ = events_tx.send("notification".to_string());
                                         }
                                         ServerWsMessage::Ping { now } => {
                                             let pong = serde_json::to_string(&DaemonWsMessage::Pong { now })
@@ -332,26 +340,41 @@ pub async fn run_ws_loop(
                         }
                     }
                 }
+                if reconnect_requested {
+                    backoff_sec = 2;
+                    continue;
+                }
+                if opened_at.elapsed() >= Duration::from_secs(60) {
+                    backoff_sec = 2;
+                }
                 {
                     let mut st = shared.write().await;
                     st.connected = false;
                 }
-                let _ = events_tx.send("state".to_string());
+                let _ = events_tx.send(Change::Daemon);
             }
             Err(err) => {
-                let mut st = shared.write().await;
-                st.connected = false;
-                st.last_error = Some(match err {
-                    WsError::Http(response) if response.status().as_u16() == 401 => AUTH_ERROR.to_owned(),
-                    other => other.to_string(),
-                });
-                let _ = events_tx.send("state".to_string());
+                let (error, wait_for_config) = match err {
+                    WsError::Http(response) if matches!(response.status().as_u16(), 401 | 403) =>
+                        (AUTH_ERROR.to_owned(), true),
+                    WsError::Http(response) if matches!(response.status().as_u16(), 400 | 404 | 426) =>
+                        (format!("接続先とバージョンを確認してください（HTTP {}）。", response.status()), true),
+                    other => (other.to_string(), false),
+                };
+                {
+                    let mut st = shared.write().await;
+                    if st.connected || st.last_error.as_ref() != Some(&error) {
+                        st.connected = false;
+                        st.last_error = Some(error);
+                        let _ = events_tx.send(Change::Daemon);
+                    }
+                }
+                if wait_for_config {
+                    if reconnect_rx.changed().await.is_err() { return; }
+                    backoff_sec = 2;
+                    continue;
+                }
             }
-        }
-
-        if reconnect_requested {
-            backoff_sec = 2;
-            continue;
         }
 
         tokio::select! {

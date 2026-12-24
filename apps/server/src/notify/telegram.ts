@@ -14,6 +14,7 @@ export async function sendTelegramHtml(
 ): Promise<ProviderSendResult> {
   try {
     const res = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+      redirect: 'error',
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -47,6 +48,7 @@ export async function sendTelegramHtml(
     return {
       ok: false,
       permanent,
+      uncertain: res.ok && !body,
       retryAfterMs,
       error: `HTTP ${res.status}: ${body?.description ?? '不明'} (エラーコード: ${code})`,
     };
@@ -54,6 +56,7 @@ export async function sendTelegramHtml(
     return {
       ok: false,
       permanent: false,
+      uncertain: true,
       error: err instanceof Error ? err.message : String(err),
     };
   }

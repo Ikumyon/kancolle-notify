@@ -1,6 +1,8 @@
 import * as v from 'valibot';
+import { dequal } from 'dequal/lite';
 
-const FatigueTargetValueSchema = v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(54));
+export const MAX_FATIGUE_TARGET = 54;
+const FatigueTargetValueSchema = v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(MAX_FATIGUE_TARGET));
 
 export const SettingsSchema = v.object({
   offsetSec: v.pipe(v.number(), v.integer(), v.minValue(-3600), v.maxValue(3600)),
@@ -18,6 +20,7 @@ export const SettingsSchema = v.object({
   }),
   calculation: v.object({
     fatigueTarget: FatigueTargetValueSchema,
+    nosakiTarget: v.optional(FatigueTargetValueSchema),
     fatiguePresets: v.pipe(v.array(FatigueTargetValueSchema), v.minLength(1), v.maxLength(12)),
     fatigueTargets: v.object({
       '1': v.nullable(FatigueTargetValueSchema),
@@ -28,6 +31,7 @@ export const SettingsSchema = v.object({
   }),
 });
 export type Settings = v.InferOutput<typeof SettingsSchema>;
+export const sameSettings = (a: Settings, b: Settings): boolean => dequal(a, b);
 
 export const SettingsPatchSchema = v.object({
   offsetSec: v.optional(v.pipe(v.number(), v.integer(), v.minValue(-3600), v.maxValue(3600))),
@@ -50,6 +54,7 @@ export const SettingsPatchSchema = v.object({
   calculation: v.optional(
     v.object({
       fatigueTarget: v.optional(FatigueTargetValueSchema),
+      nosakiTarget: v.optional(v.nullable(FatigueTargetValueSchema)),
       fatiguePresets: v.optional(
         v.pipe(v.array(FatigueTargetValueSchema), v.minLength(1), v.maxLength(12)),
       ),
@@ -65,6 +70,26 @@ export const SettingsPatchSchema = v.object({
   ),
 });
 export type SettingsPatch = v.InferOutput<typeof SettingsPatchSchema>;
+
+export function mergeCalculationPatch(
+  current: Settings['calculation'],
+  patch: SettingsPatch['calculation'],
+): Settings['calculation'] {
+  const next = {
+    ...current,
+    fatigueTarget: patch?.fatigueTarget ?? current.fatigueTarget,
+    fatiguePresets: patch?.fatiguePresets ?? current.fatiguePresets,
+    fatigueTargets: { ...current.fatigueTargets },
+  };
+  // 未指定なら維持し、明示的な null で共通目標の継承に戻す。
+  if (patch?.nosakiTarget === null) delete next.nosakiTarget;
+  else if (patch?.nosakiTarget !== undefined) next.nosakiTarget = patch.nosakiTarget;
+  for (const slot of ['1', '2', '3', '4'] as const) {
+    const value = patch?.fatigueTargets?.[slot];
+    if (value !== undefined) next.fatigueTargets[slot] = value;
+  }
+  return next;
+}
 
 export const DEFAULT_SETTINGS: Settings = {
   offsetSec: 0,

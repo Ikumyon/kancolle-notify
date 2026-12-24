@@ -22,10 +22,39 @@ use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, watch, Notify, RwLock};
 
+fn cloud_client() -> Client {
+    Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("通知サーバーへの接続を初期化できませんでした")
+}
+
 fn generate_token() -> String {
     let mut rng = rand::rng();
     let bytes: [u8; 24] = rng.random();
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+async fn refresh_daemon(base_dir: &std::path::Path, target: &str) {
+    let Some(rt) = read_active_runtime(base_dir) else {
+        return;
+    };
+    let client = Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(3))
+        .build()
+        .expect("ローカル接続の準備に失敗しました");
+    let result = client
+        .post(format!("http://127.0.0.1:{}/local/v1/reload/{target}", rt.port))
+        .header("X-Local-Token", rt.token)
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status);
+    if let Err(e) = result {
+        eprintln!("設定は保存しましたが常駐プロセスへの反映に失敗しました。{e}");
+        std::process::exit(1);
+    }
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -66,6 +95,7 @@ async fn main() {
             );
 
             let shared = Arc::new(RwLock::new(DaemonSharedState {
+                config: load_config(&base_dir),
                 connected: false,
                 mode,
                 pid,
@@ -95,7 +125,7 @@ async fn main() {
                 events_tx,
                 reconnect_tx,
                 shutdown_notify: shutdown_notify.clone(),
-                http_client: Client::new(),
+                http_client: cloud_client(),
                 sse_clients: Arc::new(AtomicUsize::new(0)),
             };
             let router = build_router(app_state);
@@ -136,7 +166,7 @@ async fn main() {
         }
         "offset" => {
             let cfg = load_config(&base_dir);
-            let client = Client::new();
+            let client = cloud_client();
             if let Some(sec_str) = args.get(2) {
                 let sec: i64 = sec_str.parse().expect("invalid offset seconds");
                 match cloud_request(
@@ -166,7 +196,7 @@ async fn main() {
         }
         "test" => {
             let cfg = load_config(&base_dir);
-            let client = Client::new();
+            let client = cloud_client();
             match cloud_request(
                 &client,
                 &cfg,
@@ -193,6 +223,9 @@ async fn main() {
                 "disable" => disable_custom_appid().unwrap(),
                 _ => println!("{}", serde_json::json!({ "enabled": is_custom_appid_enabled() })),
             }
+            if matches!(action, "enable" | "disable") {
+                refresh_daemon(&base_dir, "appid").await;
+            }
         }
         "autostart" => {
             let action = args.get(2).map(|s| s.as_str()).unwrap_or("status");
@@ -201,11 +234,15 @@ async fn main() {
                 "disable" | "off" => disable_autostart().unwrap(),
                 _ => println!("{}", serde_json::to_string_pretty(&autostart_status()).unwrap()),
             }
+            if matches!(action, "enable" | "on" | "disable" | "off") {
+                refresh_daemon(&base_dir, "autostart").await;
+            }
         }
         "config" => {
             let mut cfg = load_config(&base_dir);
             let action = args.get(2).map(|s| s.as_str()).unwrap_or("get");
             if action == "set" {
+                let previous = cfg.clone();
                 let key = args.get(3).map(|s| s.as_str()).unwrap_or("");
                 let val = args.get(4).cloned().unwrap_or_default();
                 match key {
@@ -221,7 +258,10 @@ async fn main() {
                     "muted" => cfg.local_notify.muted = val == "true",
                     _ => {}
                 }
-                save_config(&base_dir, &cfg).unwrap();
+                if previous != cfg {
+                    save_config(&base_dir, &cfg).unwrap();
+                    refresh_daemon(&base_dir, "config").await;
+                }
             }
             println!("{}", serde_json::to_string_pretty(&cfg).unwrap());
         }

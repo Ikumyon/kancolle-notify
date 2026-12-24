@@ -1,4 +1,4 @@
-import type { CentralTimer, HistoryEntry, Settings } from '@kancolle-notify/contract';
+import type { CentralTimer, Settings } from '@kancolle-notify/contract';
 import { formatJstTime } from './formatter.ts';
 import { computeDueAt, maskTimerForPublic } from './timer.ts';
 
@@ -217,21 +217,12 @@ export function formatBuildText(
   return lines.join('\n');
 }
 
-export function formatProvidersText(
-  settings: Settings,
-  recentHistory: readonly HistoryEntry[],
-): string {
+export function formatProvidersText(settings: Settings): string {
   const lines = [
     '【通知プロバイダ】',
     `・discord: ${settings.providers.discord ? '有効' : '無効'}`,
     `・telegram: ${settings.providers.telegram ? '有効' : '無効'}`,
   ];
-  if (recentHistory.length > 0) {
-    lines.push('', '【直近の配信】');
-    for (const h of recentHistory.slice(0, 3)) {
-      lines.push(`・${formatJstTime(h.occurredAt)} ${h.title} (${h.channels.join(', ')})`);
-    }
-  }
   lines.push('', '切り替え: /provider <telegram|discord> <on|off>');
   return lines.join('\n');
 }

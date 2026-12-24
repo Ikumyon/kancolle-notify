@@ -57,7 +57,6 @@ function TimerCard({
 }: {
   timer: CentralTimer;
   syncStatus: ReturnType<typeof syncStatusLabel>;
-  syncRawStatus: string;
   hideBuildName: boolean;
   now: number;
 }) {
@@ -110,7 +109,7 @@ function TimerCard({
 }
 
 function DevToolsPanelApp() {
-  const { snapshot, refresh } = useExtensionView();
+  const { snapshot } = useExtensionView('panel');
   const now = useClock(1000);
   const [retrying, setRetrying] = useState(false);
   const [retryError, setRetryError] = useState<string | null>(null);
@@ -126,8 +125,7 @@ function DevToolsPanelApp() {
       const res = await sendBgMessage<{ ok: boolean; error?: string }>({ type: 'retry-sync' });
       if (!res?.ok) {
         setRetryError(res?.error ?? '送信の再試行に失敗しました');
-      } else {
-        refresh();
+
       }
     } catch (err) {
       setRetryError(err instanceof Error ? err.message : String(err));
@@ -154,7 +152,7 @@ function DevToolsPanelApp() {
         <div className="row">
           <button
             type="button"
-            disabled={!snapshot.connected || retrying}
+            disabled={!snapshot.connected || retrying || snapshot.syncStatus !== 'failed'}
             onClick={() => void handleRetry()}
           >
             {retrying ? '再試行中...' : '送信を再試行'}
@@ -200,9 +198,8 @@ function DevToolsPanelApp() {
                   <TimerCard
                     key={t.id}
                     timer={t}
-                    syncStatus={syncStatusLabel(snapshot.timerStatuses[t.kind])}
-                    syncRawStatus={snapshot.timerStatuses[t.kind]}
-                    hideBuildName={snapshot.cloudSettings.hideBuildName}
+                    syncStatus={syncStatusLabel(snapshot.timerStatuses[t.id] ?? 'unconfirmed')}
+                    hideBuildName={snapshot.hideBuildName}
                     now={now}
                   />
                 ))}
@@ -212,47 +209,7 @@ function DevToolsPanelApp() {
         );
       })}
 
-      <section className="card">
-        <div className="between" style={{ marginBottom: 8 }}>
-          <strong>送信履歴（直近30件）</strong>
-          <span className="muted">{snapshot.history.length}件</span>
-        </div>
-        {snapshot.history.length === 0 ? (
-          <div className="muted">履歴はありません</div>
-        ) : (
-          <div className="history-list">
-            {snapshot.history.map((h) => (
-              <details key={`${h.sequence}-${h.updatedAt}`} className="history-item">
-                <summary className="history-summary">
-                  <span className="row" style={{ gap: 6 }}>
-                    <span className="tabular">#{h.sequence}</span>
-                    <span>[{h.reason === 'settings' ? '設定反映' : '観測更新'}]</span>
-                    <span>{h.timerCount}件</span>
-                    <span className="muted">{formatJstDateTime(h.updatedAt)}</span>
-                  </span>
-                  <span className="row" style={{ gap: 6 }}>
-                    {h.error && <span className="badge badge-err">エラーあり</span>}
-                    <span className={`badge ${syncBadgeClass(h.status)}`}>
-                      {syncStatusLabel(h.status)}
-                    </span>
-                  </span>
-                </summary>
-                <div className="history-body">
-                  <div className="muted">
-                    観測時刻: {h.observedAt ? formatJstDateTime(h.observedAt) : 'なし'} / 状態:{' '}
-                    {syncStatusLabel(h.status)}
-                  </div>
-                  {h.error && (
-                    <div className="history-error" role="alert">
-                      エラー内容: {h.error}
-                    </div>
-                  )}
-                </div>
-              </details>
-            ))}
-          </div>
-        )}
-      </section>
+      {snapshot.syncError && <div className="card badge-err" role="alert">{snapshot.syncError}</div>}
     </div>
   );
 }

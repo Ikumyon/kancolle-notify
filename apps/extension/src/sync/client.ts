@@ -1,5 +1,8 @@
 import * as v from 'valibot';
+import { isValidServerUrl } from '../storage/config.ts';
 import {
+  CentralTimerSchema,
+  type CentralTimer,
   InviteCreateResponseSchema,
   ManualTimerCreateRequestSchema,
   ManualTimerListResponseSchema,
@@ -27,11 +30,13 @@ import {
 export class CloudApiError extends Error {
   readonly status: number;
   readonly code: string;
+  readonly retryAt?: number;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: string, message: string, retryAt?: number) {
     super(message);
     this.status = status;
     this.code = code;
+    this.retryAt = retryAt;
   }
 }
 
@@ -42,9 +47,12 @@ async function requestJson<T>(
   init: RequestInit,
   schema: v.BaseSchema<unknown, T, v.BaseIssue<unknown>>,
 ): Promise<T> {
-  const base = serverUrl.replace(/\/+$/, '');
+  if (!isValidServerUrl(serverUrl)) throw new CloudApiError(400, 'invalid_url', '通知サーバーURLが不正です');
+  const base = serverUrl.trim().replace(/\/+$/, '');
   const res = await fetch(`${base}${path}`, {
     ...init,
+    redirect: 'error',
+    signal: AbortSignal.timeout(20_000),
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${deviceToken}`,
@@ -55,11 +63,16 @@ async function requestJson<T>(
 
   const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
   if (!res.ok) {
+    const retry = res.headers.get('Retry-After');
+    const retryAt = retry && /^\d+$/.test(retry)
+      ? Date.now() + Number(retry) * 1000
+      : Date.parse(retry ?? '');
     const errObj = data?.['error'] as { code?: string; message?: string } | undefined;
     throw new CloudApiError(
       res.status,
       errObj?.code ?? `http_${res.status}`,
       errObj?.message ?? `HTTP ${res.status}`,
+      Number.isFinite(retryAt) ? retryAt : undefined,
     );
   }
 
@@ -87,10 +100,6 @@ export async function sendTimerBatch(
 
 export async function fetchStatus(serverUrl: string, deviceToken: string): Promise<StatusSnapshot> {
   return requestJson(serverUrl, deviceToken, '/api/v1/status', { method: 'GET' }, StatusSnapshotSchema);
-}
-
-export async function fetchSettings(serverUrl: string, deviceToken: string): Promise<Settings> {
-  return requestJson(serverUrl, deviceToken, '/api/v1/settings', { method: 'GET' }, SettingsSchema);
 }
 
 export async function patchSettings(
@@ -125,14 +134,14 @@ export async function createManualTimer(
   serverUrl: string,
   deviceToken: string,
   req: ManualTimerCreateRequest,
-): Promise<void> {
+): Promise<CentralTimer> {
   const validReq = v.parse(ManualTimerCreateRequestSchema, req);
-  await requestJson(
+  return requestJson(
     serverUrl,
     deviceToken,
     '/api/v1/manual',
     { method: 'POST', body: JSON.stringify(validReq) },
-    v.unknown(),
+    CentralTimerSchema,
   );
 }
 

@@ -1,4 +1,5 @@
 import { DEFAULT_SETTINGS, type Settings } from '@kancolle-notify/contract';
+import { dequal } from 'dequal/lite';
 import { DEFAULT_FDI_SETTINGS } from '../core/fdi.ts';
 import type { FdiSettings } from '../core/types.ts';
 
@@ -15,6 +16,7 @@ const STORAGE_KEY = 'kancolle_notify_config';
 export function isValidServerUrl(url: string): boolean {
   try {
     const parsed = new URL(url.trim());
+    if (parsed.username || parsed.password || parsed.search || parsed.hash) return false;
     if (parsed.protocol === 'https:' && parsed.hostname.endsWith('.workers.dev')) {
       return true;
     }
@@ -64,9 +66,10 @@ export async function loadExtensionConfig(): Promise<ExtensionLocalConfig> {
     }
   }
 
+  const valid = isValidServerUrl(serverUrl) && isValidDeviceToken(deviceToken);
   return {
-    serverUrl,
-    deviceToken,
+    serverUrl: valid ? serverUrl.trim() : '',
+    deviceToken: valid ? deviceToken.trim() : '',
     fdiSettings: raw?.fdiSettings ?? DEFAULT_FDI_SETTINGS,
     cloudSettings: raw?.cloudSettings ?? DEFAULT_SETTINGS,
     timeMode: raw?.timeMode ?? 'remain',
@@ -74,9 +77,9 @@ export async function loadExtensionConfig(): Promise<ExtensionLocalConfig> {
 }
 
 export async function saveExtensionConfig(
+  current: ExtensionLocalConfig,
   patch: Partial<ExtensionLocalConfig>,
 ): Promise<ExtensionLocalConfig> {
-  const current = await loadExtensionConfig();
   const next: ExtensionLocalConfig = {
     serverUrl: patch.serverUrl !== undefined ? patch.serverUrl : current.serverUrl,
     deviceToken: patch.deviceToken !== undefined ? patch.deviceToken : current.deviceToken,
@@ -84,6 +87,6 @@ export async function saveExtensionConfig(
     cloudSettings: patch.cloudSettings ?? current.cloudSettings,
     timeMode: patch.timeMode ?? current.timeMode,
   };
-  await chrome.storage.local.set({ [STORAGE_KEY]: next });
+  if (!dequal(current, next)) await chrome.storage.local.set({ [STORAGE_KEY]: next });
   return next;
 }

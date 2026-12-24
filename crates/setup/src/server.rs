@@ -114,6 +114,7 @@ async fn apply_optional_secrets(
 }
 
 async fn fetch_health(client: &Client, server_url: &str) -> Result<HealthResponse, String> {
+    kancolle_protocol::validate_server_url(server_url)?;
     let base = server_url.trim_end_matches('/');
     let res = client
         .get(format!("{base}/api/v1/health"))
@@ -563,10 +564,13 @@ pub fn build_setup_router(state: SetupAppState) -> Router {
                     return code.into_response();
                 }
                 let server_url = b["serverUrl"].as_str().unwrap_or("").trim_end_matches('/');
+                if let Err(error) = kancolle_protocol::validate_server_url(server_url) {
+                    return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": error }))).into_response();
+                }
                 let device_token = b["deviceToken"].as_str().unwrap_or("");
                 let res = s
                     .http_client
-                    .get(format!("{server_url}/api/v1/status"))
+                    .get(format!("{server_url}/api/v1/auth"))
                     .header("Authorization", format!("Bearer {device_token}"))
                     .header(PROTOCOL_HEADER, CLOUD_HTTP_VERSION.to_string())
                     .send()
@@ -595,6 +599,9 @@ pub fn build_setup_router(state: SetupAppState) -> Router {
                     return code.into_response();
                 }
                 let server_url = b["serverUrl"].as_str().unwrap_or("").trim_end_matches('/');
+                if let Err(error) = kancolle_protocol::validate_server_url(server_url) {
+                    return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": error }))).into_response();
+                }
                 let device_token = b["deviceToken"].as_str().unwrap_or("");
                 let provider = b["provider"].as_str().unwrap_or("all");
                 let res = s

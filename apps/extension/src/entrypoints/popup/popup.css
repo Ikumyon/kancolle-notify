@@ -1,0 +1,131 @@
+:root {
+  color-scheme: dark;
+  --bg: #101c29;
+  --band: #1d3145;
+  --soft: #162638;
+  --line: #2b4054;
+  --fg: #eff5ff;
+  --muted: #afc1d5;
+  --accent: #76d9ff;
+  --ok: #68dfbe;
+  --warn: #ffcc79;
+  --bad: #ff9195;
+  background: var(--bg);
+  color: var(--fg);
+  font: 13px/1.2 'Segoe UI', 'Yu Gothic UI', Meiryo, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+* { box-sizing: border-box; }
+html, body { width: 800px; max-width: 100%; max-height: 600px; margin: 0; overflow: clip; }
+button, a {
+  background: transparent;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  padding: 0 5px;
+  border-radius: 4px;
+  cursor: pointer;
+  text-decoration: none;
+}
+button:disabled { cursor: default; }
+button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+::selection { color: var(--bg); background: var(--accent); }
+small { font-size: 12px; color: var(--muted); }
+.ok, .cond-sparkle { color: var(--ok); }
+.warn, .cond-tired { color: var(--warn); }
+.bad, .cond-exhausted { color: var(--bad); }
+.accent { color: var(--accent); }
+.linked { outline: 2px solid var(--accent); outline-offset: -2px; }
+header, .tools, .summary, .upcoming, .targets { display: flex; align-items: center; }
+main { white-space: nowrap; }
+.toolbar { height: 36px; background: var(--soft); gap: 11px; padding: 0 10px; }
+.toolbar strong, .fleet-head strong { font-size: 14px; }
+.tools { margin-left: auto; gap: 2px; }
+.toolbar .tools { background: var(--bg); border-radius: 4px; }
+.tools button, dialog button { height: 24px; min-width: 24px; }
+.toolbar button { padding: 0 10px; }
+button[aria-pressed=true], form button { background: var(--accent); color: var(--bg); font-weight: 700; }
+.upcoming { height: 48px; gap: 3px; padding: 0 4px; background: var(--band); }
+.upcoming > button { width: 25px; height: 36px; font-size: 22px; }
+.upcoming > button:disabled { opacity: .4; }
+.events {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  flex: 1;
+  min-width: 0;
+  touch-action: none;
+  user-select: none;
+}
+.empty { padding-left: 8px; }
+.event {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  padding: 0 7px;
+  border-right: 1px solid var(--line);
+  border-radius: 0;
+  text-align: left;
+  font-size: 12px;
+  height: 40px;
+}
+.event small { grid-column: 1/-1; }
+.event time { font-size: 17px; font-weight: 600; }
+.event:first-child time { color: var(--accent); }
+.event small, .name, .summary span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.fleets, .docks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+article:nth-child(odd) { border-right: 1px solid var(--line); }
+.fleet-head { height: 36px; padding: 0 7px; background: var(--band); font-size: 12px; }
+.fleet-head .tools button { padding: 0 4px; }
+.tools svg { display: block; margin: auto; }
+.summary { min-width: 0; height: 100%; gap: 7px; }
+.summary span { font-weight: 600; }
+.ship, .dock {
+  width: 100%;
+  display: grid;
+  align-items: center;
+  text-align: left;
+  border-radius: 0;
+  gap: 5px;
+  padding: 0 10px;
+}
+.ship {
+  --health: var(--ok);
+  height: 24px;
+  grid-template-columns: 15px minmax(0, 1fr) 55px 74px 76px 39px;
+}
+.ship:nth-child(even) { background: var(--soft); }
+.ship .name { font-weight: 600; }
+.ship b, .hp { text-align: right; }
+.hp { font-size: 12px; }
+.condition { color: var(--health); font-weight: 600; font-size: 12px; }
+.bar { background: var(--line); border-radius: 2px; }
+.bar i { height: 5px; display: block; background: var(--health); border-radius: 2px; }
+.hp-mid, .hp-low { --health: var(--warn); }
+.ship.hp-crit { --health: var(--bad); background: #3a2935; }
+.hp-low .hp, .hp-crit .hp { color: var(--health); }
+.docks header { justify-content: space-between; background: var(--soft); height: 24px; padding: 0 12px; }
+.dock { height: 21px; grid-template-columns: 24px 48px minmax(0, 1fr) auto; }
+.dock:disabled { color: var(--muted); }
+dialog {
+  width: min(560px, 95%);
+  max-height: none;
+  white-space: normal;
+  overflow: clip;
+  color: var(--fg);
+  background: var(--soft);
+  border: 1px solid var(--line);
+  padding: 18px;
+  border-radius: 8px;
+}
+dialog::backdrop { background: #09111ac9; }
+dialog p { white-space: pre-line; overflow-wrap: anywhere; line-height: 1.5; }
+dialog strong { overflow-wrap: anywhere; }
+.targets { gap: 6px; flex-wrap: wrap; }
+.targets button { border: 1px solid var(--line); min-width: 34px; }
+form { text-align: right; margin-top: 10px; }
+form button { padding: 0 12px; }

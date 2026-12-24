@@ -11,11 +11,25 @@ pub use ws::{DaemonWsMessage, ServerWsMessage};
 mod join;
 pub use join::{DeviceJoinRequest, DeviceJoinResponse};
 
-pub const CLOUD_HTTP_VERSION: u32 = 1;
-pub const CLOUD_WS_VERSION: u32 = 1;
+pub const CLOUD_HTTP_VERSION: u32 = 2;
+pub const CLOUD_WS_VERSION: u32 = 2;
 pub const LOCAL_API_VERSION: u32 = 1;
 
 pub const PROTOCOL_HEADER: &str = "X-Kancolle-Protocol";
+
+/// 拡張の接続許可範囲と揃え、設定ファイルからの読み込み時も送信前に確認する。
+pub fn validate_server_url(value: &str) -> Result<(), &'static str> {
+    let valid = url::Url::parse(value).is_ok_and(|url| {
+        let host = url.host_str().unwrap_or_default();
+        url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
+            && ((url.scheme() == "https" && host.ends_with(".workers.dev"))
+                || (url.scheme() == "http" && matches!(host, "localhost" | "127.0.0.1")))
+    });
+    valid.then_some(()).ok_or("通知サーバーは https://*.workers.dev またはローカル開発環境を指定してください。")
+}
 
 /// 双方の対応プロトコルバージョンのうち、共通する最大の整数バージョンを返す。
 pub fn negotiate_protocol_version(supported_a: &[u32], supported_b: &[u32]) -> Option<u32> {
@@ -26,7 +40,7 @@ pub fn negotiate_protocol_version(supported_a: &[u32], supported_b: &[u32]) -> O
         .max()
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalNotifyConfig {
     #[serde(default)]
@@ -39,7 +53,7 @@ pub struct LocalNotifyConfig {
     pub app_window_mode: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalConfig {
     #[serde(default)]

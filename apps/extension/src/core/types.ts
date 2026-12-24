@@ -1,4 +1,4 @@
-import type { CentralTimer, Settings, TimerKind, UpdateReason } from '@kancolle-notify/contract';
+import type { CentralTimer, Settings } from '@kancolle-notify/contract';
 
 export interface ShipState {
   id: number;
@@ -69,6 +69,8 @@ export interface GameState {
   anchoragePortKnown: boolean;
   anchorageStartedAt: number | null;
   portSupplyAt: Record<number, number>;
+  supplyEstimated: Record<number, boolean>;
+  nosakiTargets: Record<number, number>;
   lastObservedAt: number | null;
   lastApi: string | null;
 }
@@ -113,27 +115,6 @@ export type ReservationSyncStatus =
   | 'failed'
   | 'unconfirmed';
 
-export interface PendingBatchRecord {
-  sequence: number;
-  observedAt: number | null;
-  reason: UpdateReason;
-  timers: CentralTimer[];
-  status: 'queued' | 'sending' | 'retrying' | 'failed';
-  attempts: number;
-  nextTryAt: number;
-  lastError: string | null;
-}
-
-export interface SyncHistoryItem {
-  sequence: number;
-  observedAt: number | null;
-  reason: UpdateReason;
-  status: ReservationSyncStatus;
-  timerCount: number;
-  updatedAt: number;
-  error?: string;
-}
-
 export interface SupplyDiagnosis {
   valid: boolean;
   shipName: string | null;
@@ -164,6 +145,8 @@ export interface AkashiDetail {
 }
 
 export interface FatigueDetail {
+  nextSupplyAt?: number | null;
+  supplyEstimated?: boolean;
   minCond: number | null;
   target: number | null;
   stoppedAt49: boolean;
@@ -182,10 +165,12 @@ export interface ExtensionViewSnapshot {
   collectorActive: boolean;
   collectorError: string | null;
   lastObservedAt: number | null;
-  lastSyncedAt: number | null;
+  syncError: string | null;
+  initialized: boolean;
   syncStatus: ReservationSyncStatus;
   pendingCount: number;
   timers: CentralTimer[];
+  notificationTimers: CentralTimer[] | null;
   akashiDetails: Record<number, AkashiDetail>;
   fatigueDetails: Record<number, FatigueDetail>;
   gameState: GameState;
@@ -193,7 +178,15 @@ export interface ExtensionViewSnapshot {
   fdiEvaluation: FdiEvaluation;
   cloudSettings: Settings;
   timeMode: 'remain' | 'end';
-  history: SyncHistoryItem[];
   manualTimers: CentralTimer[];
-  timerStatuses: Record<TimerKind, ReservationSyncStatus>;
+  timerStatuses: Record<string, ReservationSyncStatus>;
 }
+
+export type ExtensionViews = {
+  popup: ExtensionViewSnapshot;
+  panel: Pick<ExtensionViewSnapshot, 'connected' | 'collectorActive' | 'collectorError' |
+    'lastObservedAt' | 'syncStatus' | 'syncError' | 'pendingCount' | 'timers' | 'timerStatuses'> &
+    { hideBuildName: boolean };
+  settings: Pick<ExtensionViewSnapshot, 'connected' | 'initialized' | 'serverUrl' | 'cloudSettings' |
+    'fdiSettings' | 'manualTimers' | 'syncError'>;
+};

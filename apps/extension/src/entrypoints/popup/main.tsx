@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import type { FleetState, GameState, ShipState } from '../../core/types.ts';
+import type { ExtensionViewSnapshot, FleetState, GameState, ShipState } from '../../core/types.ts';
 import {
   formatJstDateTime,
   formatRemaining,
@@ -8,26 +8,18 @@ import {
   syncStatusLabel,
 } from '../../ui/format.ts';
 import { sendBgMessage, useClock, useExtensionView } from '../../ui/hooks.ts';
-import '../../ui/styles.css';
-
-interface UpcomingItem {
-  id: string;
-  kind: 'expedition' | 'repair' | 'build' | 'akashi' | 'fatigue' | 'manual';
-  kindLabel: string;
-  target: string;
-  sub: string;
-  endAt: number;
-  linkKey: string | null;
-}
+import { hasNosaki } from '../../core/game.ts';
+import { upcomingNotifications } from '../../core/notifications.ts';
+import './popup.css';
 
 const MIN_REPAIR_MS = 1_200_000;
 const REPAIR_MINUTE_MS = 60_000;
 
 function condMeta(cond: number): { cls: string; prefix: string } {
-  if (cond >= 50) return { cls: 'cond-sparkle', prefix: '✨' };
+  if (cond >= 50) return { cls: 'cond-sparkle', prefix: '✦ ' };
   if (cond >= 40) return { cls: 'cond-normal', prefix: '' };
-  if (cond >= 30) return { cls: 'cond-tired', prefix: '⚠' };
-  return { cls: 'cond-exhausted', prefix: '⚠' };
+  if (cond >= 30) return { cls: 'cond-tired', prefix: '疲 ' };
+  return { cls: 'cond-exhausted', prefix: '疲 ' };
 }
 
 function hpClass(nowHp: number, maxHp: number): string {
@@ -83,111 +75,65 @@ function computeAkashiCellProgress(
   return { hpNow, projectedHp, nextAt };
 }
 
+type Detail = { label: string; text: string; slot?: number; warn?: boolean };
+
+function Docks({ view, now, linked, open }: {
+  view: ExtensionViewSnapshot;
+  now: number;
+  linked: string | null;
+  open: (detail: Detail) => void;
+}) {
+  return (
+    <section className="docks">
+      {(['repair', 'build'] as const).map(kind => {
+        const build = kind === 'build';
+        const docks = build ? view.gameState.kdocks : view.gameState.ndocks;
+        const slots = [1, 2, 3, 4];
+        const count = slots.filter(i => (docks[i]?.state ?? -1) >= 0).length;
+        const used = slots.filter(i => (docks[i]?.state ?? -1) > 0).length;
+        const title = build ? '建造' : '入渠';
+        return (
+          <article key={kind}>
+            <header><strong>{title}ドック</strong><small>{count ? used + '/' + count : '—'}</small></header>
+            {slots.map(i => {
+              const state = docks[i]?.state;
+              const timer = view.timers.find(t => t.id === kind + ':' + i);
+              const done = build && state === 3;
+              const active = state !== undefined && state > 0;
+              const status = state === undefined ? '未観測' : state < 0 ? '未開放' :
+                state === 0 ? '空き' : done ? '完了' : title + '中';
+              const name = build && view.cloudSettings.hideBuildName ? '艦名非表示' : timer?.name || status;
+              const key = (build ? 'kdock:' : 'ndock:') + i;
+              return (
+                <button key={i} disabled={!active} className={'dock' + (linked === key ? ' linked' : '')}
+                  onClick={() => open({ label: title + ' #' + i, text: name + '　' + status })}>
+                  <small>#{i}</small><span className={active ? 'ok' : ''}>{status}</span>
+                  <span className="name">{active && name !== status ? name : ''}</span>
+                  <time>{active && !done && timer?.endAt ? formatTargetTime(timer.endAt, now, view.timeMode) : ''}</time>
+                </button>
+              );
+            })}
+          </article>
+        );
+      })}
+    </section>
+  );
+}
+
 function PopupApp() {
-  const { snapshot } = useExtensionView();
+  const { snapshot } = useExtensionView('popup');
   const now = useClock(1000);
   const [page, setPage] = useState(0);
-  const [hoveredKey, setHoveredKey] = useState<string | null>(null);
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
-  const [dialogItem, setDialogItem] = useState<UpcomingItem | null>(null);
-
+  const [linkedKey, setLinkedKey] = useState<string | null>(null);
+  const [detail, setDetail] = useState<Detail | null>(null);
   const upcomingPanelRef = useRef<HTMLDivElement>(null);
   const upcomingListRef = useRef<HTMLDivElement>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
-
-  const linkedKey = hoveredKey ?? selectedKey;
-
-  const upcoming = useMemo<UpcomingItem[]>(() => {
-    if (!snapshot) return [];
-    const list: UpcomingItem[] = [];
-    for (const t of snapshot.timers) {
-      if (t.state !== 'active') continue;
-      if (t.kind === 'akashi') {
-        const akashiShips = t.slot ? snapshot.akashiDetails[t.slot]?.ships ?? [] : [];
-        const fallbackNames = akashiShips.map((s) => s.name).join('・');
-        for (const ev of t.events) {
-          if (ev.endAt && ev.endAt > now) {
-            const eventText = ev.text ? ev.text.replace(/\n+/g, ' / ') : fallbackNames;
-            const sub =
-              ev.phase === 'start'
-                ? eventText
-                  ? `20分修理 · ${eventText}`
-                  : '20分修理'
-                : eventText
-                  ? `全快 · ${eventText}`
-                  : '全快';
-            list.push({
-              id: `${t.id}:${ev.id}`,
-              kind: 'akashi',
-              kindLabel: '泊地',
-              target: `第${t.slot}艦隊`,
-              sub,
-              endAt: ev.endAt,
-              linkKey: `fleet:${t.slot}`,
-            });
-          }
-        }
-      } else if (t.endAt && t.endAt > now) {
-        if (t.kind === 'expedition') {
-          list.push({
-            id: t.id,
-            kind: 'expedition',
-            kindLabel: '遠征',
-            target: `第${t.slot}艦隊`,
-            sub: t.name || '遠征中',
-            endAt: t.endAt,
-            linkKey: `fleet:${t.slot}`,
-          });
-        } else if (t.kind === 'repair') {
-          list.push({
-            id: t.id,
-            kind: 'repair',
-            kindLabel: '入渠',
-            target: `#${t.slot}`,
-            sub: t.name || '入渠中',
-            endAt: t.endAt,
-            linkKey: `ndock:${t.slot}`,
-          });
-        } else if (t.kind === 'build') {
-          const name = snapshot.cloudSettings.hideBuildName ? '艦名非表示' : t.name || '建造中';
-          list.push({
-            id: t.id,
-            kind: 'build',
-            kindLabel: '建造',
-            target: `#${t.slot}`,
-            sub: name,
-            endAt: t.endAt,
-            linkKey: `kdock:${t.slot}`,
-          });
-        } else {
-          list.push({
-            id: t.id,
-            kind: 'fatigue',
-            kindLabel: '疲労',
-            target: `第${t.slot}艦隊`,
-            sub: t.name || '疲労回復',
-            endAt: t.endAt,
-            linkKey: `fleet:${t.slot}`,
-          });
-        }
-      }
-    }
-    for (const m of snapshot.manualTimers) {
-      if (m.state === 'active' && m.endAt && m.endAt > now) {
-        list.push({
-          id: m.id,
-          kind: 'manual',
-          kindLabel: '手動',
-          target: '予約',
-          sub: m.name,
-          endAt: m.endAt,
-          linkKey: null,
-        });
-      }
-    }
-    return list.sort((a, b) => a.endAt - b.endAt);
-  }, [snapshot, now]);
-
+  const open = (info: Detail) => {
+    setDetail(info);
+    dialogRef.current?.showModal();
+  };
+  const upcoming = useMemo(() => snapshot ? upcomingNotifications(snapshot, now) : [], [snapshot, now]);
   const pageCount = Math.max(1, Math.ceil(upcoming.length / 4));
   const lastPage = pageCount - 1;
   const safePage = Math.min(page, lastPage);
@@ -197,7 +143,6 @@ function PopupApp() {
   const changePage = useCallback(
     (direction: number) => {
       setPage((prev) => Math.max(0, Math.min(lastPage, Math.min(prev, lastPage) + direction)));
-      setHoveredKey(null);
     },
     [lastPage],
   );
@@ -299,176 +244,73 @@ function PopupApp() {
   if (!snapshot) {
     return <div className="popup-page">読み込み中...</div>;
   }
-
-  const openRepairCount = [1, 2, 3, 4].filter((s) => {
-    const d = snapshot.gameState.ndocks[s];
-    return d !== undefined && d.state >= 0;
-  }).length;
-  const activeRepairCount = [1, 2, 3, 4].filter((s) => {
-    const d = snapshot.gameState.ndocks[s];
-    return d !== undefined && d.state > 0;
-  }).length;
-
-  const openBuildCount = [1, 2, 3, 4].filter((s) => {
-    const d = snapshot.gameState.kdocks[s];
-    return d !== undefined && d.state >= 0;
-  }).length;
-  const activeBuildCount = [1, 2, 3, 4].filter((s) => {
-    const d = snapshot.gameState.kdocks[s];
-    return d !== undefined && d.state > 0;
-  }).length;
-
-  const upcomingCountText = upcoming.length
-    ? `${pageStart + 1}–${pageStart + pageItems.length} / 全${upcoming.length}件`
-    : '0件';
-
+  const { gameState, cloudSettings, timeMode } = snapshot;
+  const calc = cloudSettings.calculation;
+  const clock = (at: number) => formatTargetTime(at, now, timeMode);
+  const targetFor = (slot: number) => snapshot.fatigueDetails[slot]?.target ?? calc.fatigueTarget;
+  const changeTarget = (slot: number, target: number | null) => {
+    if (hasNosaki(gameState, slot)) {
+      void sendBgMessage({ type: 'set-nosaki-target', slot, target });
+    } else {
+      void sendBgMessage({
+        type: 'patch-cloud-settings',
+        patch: { calculation: { fatigueTargets: { [slot]: target } } },
+      });
+    }
+    dialogRef.current?.close();
+  };
+  const presets = (slot: number) => calc.fatiguePresets.map((value, index) => (
+    <button key={index} aria-pressed={targetFor(slot) === value}
+      onClick={() => changeTarget(slot, targetFor(slot) === value ? null : value)}>
+      {value}
+    </button>
+  ));
+  const dialogSlot = detail?.slot;
   return (
-    <div className="popup-page">
-      <div className="popup-topbar">
-        <div className="popup-topbar-left">
-          <span className="popup-topbar-title">艦これ 終了予定通知</span>
-          <span className={`badge ${snapshot.collectorActive ? 'badge-ok' : 'badge-warn'}`}>
-            {snapshot.collectorActive ? '観測中' : '観測待ち'}
-          </span>
-          <span
-            className={`badge ${
-              snapshot.syncStatus === 'confirmed'
-                ? 'badge-ok'
-                : snapshot.syncStatus === 'failed'
-                  ? 'badge-err'
-                  : 'badge-warn'
-            }`}
-          >
-            {snapshot.connected ? syncStatusLabel(snapshot.syncStatus) : '未設定'}
-          </span>
-          {snapshot.lastObservedAt && (
-            <span className="muted">{formatJstDateTime(snapshot.lastObservedAt)}</span>
-          )}
+    <main>
+      <header className="toolbar">
+        <strong>艦これ通知</strong>
+        <span className={snapshot.collectorActive ? 'ok' : 'warn'}>
+          {snapshot.collectorActive ? '観測中' : '観測待ち'}
+        </span>
+        <span className={snapshot.syncStatus === 'failed' ? 'bad' : ''}>
+          {snapshot.connected ? syncStatusLabel(snapshot.syncStatus) : '未接続'}
+        </span>
+        {snapshot.lastObservedAt && <small>最終観測 {formatJstDateTime(snapshot.lastObservedAt)}</small>}
+        <div className="tools">
+          {(['remain', 'end'] as const).map(mode => (
+            <button key={mode} aria-pressed={timeMode === mode}
+              onClick={() => void sendBgMessage({ type: 'set-time-mode', mode })}>
+              {mode === 'remain' ? '残り時間' : '時刻'}
+            </button>
+          ))}
         </div>
-        <div className="popup-topbar-right">
-          <div className="popup-segmented">
-            <button
-              type="button"
-              className={snapshot.timeMode === 'remain' ? 'active' : ''}
-              onClick={() => void sendBgMessage({ type: 'set-time-mode', mode: 'remain' })}
-            >
-              残り時間
+        <a href="devtools-panel.html" target="_blank" rel="noreferrer">観測</a>
+        <a href="options.html#reservations" target="_blank" rel="noreferrer">予約</a>
+        <a href="options.html" target="_blank" rel="noreferrer">設定</a>
+      </header>
+      <section className="upcoming" ref={upcomingPanelRef} aria-label="直近の通知">
+        <button disabled={!safePage} aria-label="前の予定" onClick={() => changePage(-1)}>‹</button>
+        <div className="events" ref={upcomingListRef}>
+          {!upcoming.length && <span className="empty">
+            {!snapshot.connected ? '未接続' : snapshot.notificationTimers === null ? '通知予定を未取得' : '通知予定なし'}
+          </span>}
+          {pageItems.map(item => (
+            <button key={item.id} className="event" onClick={() => {
+              setLinkedKey(item.link);
+              open({ label: item.title, text: item.description.replace(/\s+/g, ' ') + '\n通知 ' +
+                formatTargetTime(item.notifyAt, now, 'end') + (item.estimated ? '（推定）' : '') +
+                '\n終了 ' + formatJstDateTime(item.endAt) + '（残り ' + formatRemaining(item.endAt, now) + '）' });
+            }}>
+              <span>{item.title}</span><time>{clock(item.notifyAt)}</time>
+              <small>{item.estimated ? '推定 · ' : ''}{item.description}</small>
             </button>
-            <button
-              type="button"
-              className={snapshot.timeMode === 'end' ? 'active' : ''}
-              onClick={() => void sendBgMessage({ type: 'set-time-mode', mode: 'end' })}
-            >
-              終了時刻
-            </button>
-          </div>
-          <a className="popup-link-btn" href="devtools-panel.html" target="_blank" rel="noreferrer">
-            観測
-          </a>
-          <a
-            className="popup-link-btn"
-            href="options.html#reservations"
-            target="_blank"
-            rel="noreferrer"
-          >
-            予約
-          </a>
-          <a className="popup-link-btn" href="options.html" target="_blank" rel="noreferrer">
-            設定
-          </a>
+          ))}
         </div>
-      </div>
-
-      <section ref={upcomingPanelRef} className="popup-upcoming" aria-label="直近の予定">
-        <div className="popup-upcoming-head">
-          <strong>直近の予定</strong>
-          <div className="row" style={{ gap: 5 }}>
-            <span className="muted tabular">{upcomingCountText}</span>
-            <button type="button" disabled={safePage <= 0} onClick={() => changePage(-1)}>
-              &lt;
-            </button>
-            <span className="muted tabular">
-              {safePage + 1}/{pageCount}
-            </span>
-            <button type="button" disabled={safePage >= lastPage} onClick={() => changePage(1)}>
-              &gt;
-            </button>
-          </div>
-        </div>
-        <div ref={upcomingListRef} className="upcoming-grid">
-          {[0, 1, 2, 3].map((idx) => {
-            const item = pageItems[idx];
-            if (!item) {
-              return (
-                <div key={`empty-${idx}`} className="upcoming-card is-placeholder">
-                  <div className="upcoming-card-sub">
-                    {idx === 0 && upcoming.length === 0 ? '予定なし' : '-'}
-                  </div>
-                </div>
-              );
-            }
-            const isLinked = Boolean(item.linkKey && linkedKey === item.linkKey);
-            const isSelected = Boolean(item.linkKey && selectedKey === item.linkKey);
-            return (
-              <button
-                key={item.id}
-                type="button"
-                className={`upcoming-card kind-${item.kind} ${isLinked ? 'is-linked' : ''}`}
-                aria-pressed={item.linkKey ? isSelected : undefined}
-                aria-haspopup={item.linkKey === null ? 'dialog' : undefined}
-                title={`${item.kindLabel} ${item.target} ・ ${item.sub}`}
-                onMouseEnter={() => setHoveredKey(item.linkKey)}
-                onMouseLeave={() => setHoveredKey(null)}
-                onClick={() => {
-                  if (item.linkKey) {
-                    setSelectedKey((prev) => (prev === item.linkKey ? null : item.linkKey));
-                  } else {
-                    setDialogItem(item);
-                    dialogRef.current?.showModal();
-                  }
-                }}
-              >
-                <div className="upcoming-card-top">
-                  <span className="upcoming-card-kind">
-                    {item.kindLabel} {item.target}
-                  </span>
-                  <span className="upcoming-card-time">
-                    {formatTargetTime(item.endAt, now, snapshot.timeMode)}
-                  </span>
-                </div>
-                <div className="upcoming-card-detail">
-                  <span className="upcoming-order tabular">{pageStart + idx + 1}番目</span>
-                  <span className="upcoming-card-sub">{item.sub}</span>
-                </div>
-              </button>
-            );
-          })}
-        </div>
-        <dialog ref={dialogRef} className="upcoming-dialog" aria-labelledby="upcoming-dialog-title">
-          <form method="dialog">
-            <h3 id="upcoming-dialog-title" style={{ margin: 0 }}>
-              手動予約の詳細
-            </h3>
-            {dialogItem && (
-              <div className="upcoming-dialog-body">
-                <div>
-                  <strong>{dialogItem.sub}</strong>
-                </div>
-                <div className="muted">
-                  終了予定: {formatJstDateTime(dialogItem.endAt)}（残り{' '}
-                  {formatRemaining(dialogItem.endAt, now)}）
-                </div>
-              </div>
-            )}
-            <button type="submit" className="active">
-              閉じる
-            </button>
-          </form>
-        </dialog>
+        <small>{safePage + 1}/{pageCount}</small>
+        <button disabled={safePage >= lastPage} aria-label="次の予定" onClick={() => changePage(1)}>›</button>
       </section>
-
-      <div className="popup-workspace">
-        <div className="fleet-pane">
+      <section className="fleets">
           {[1, 2, 3, 4].map((slot) => {
             const fleet = snapshot.gameState.fleets[slot];
             const isObserved = Boolean(
@@ -482,13 +324,8 @@ function PopupApp() {
             const fatigue = snapshot.timers.find((t) => t.id === `fatigue:${slot}`);
             const fatigueDetail = snapshot.fatigueDetails[slot];
             const isLocked = snapshot.fdiSettings.manualLockedFleets.includes(slot);
-            const slotKey = String(slot) as '1' | '2' | '3' | '4';
-            const currentTarget = snapshot.cloudSettings.calculation.fatigueTargets[slotKey];
-            const effectiveTarget =
-              fatigueDetail?.target ??
-              currentTarget ??
-              snapshot.cloudSettings.calculation.fatigueTarget;
-            const fleetLinkKey = `fleet:${slot}`;
+            const slotIndices = (fleet?.ships.length ?? 0) > 6 ? [0, 1, 2, 3, 4, 5, 6] : [0, 1, 2, 3, 4, 5];
+            const effectiveTarget = targetFor(slot);
 
             const missionName =
               exp?.name ||
@@ -501,14 +338,6 @@ function PopupApp() {
             const isExpedition = isAway || exp?.state === 'active';
             const isAnchorage = !isExpedition && Boolean(akashiDetail?.anchorageEligible);
             const isFatigue = !isExpedition && fatigue?.state === 'active' && Boolean(fatigue.endAt);
-
-            const stateClass = isExpedition
-              ? 'state-expedition'
-              : isAnchorage
-                ? 'state-akashi'
-                : isFatigue
-                  ? 'state-fatigue'
-                  : '';
 
             const akashiShipMap = new Set(akashiDetail?.ships.map((s) => s.shipId) ?? []);
             const timeMod = hasSecondRepairShip(fleet, snapshot.gameState, inDockIds) ? 0.85 : 1;
@@ -535,125 +364,60 @@ function PopupApp() {
               }
             }
 
-            const hasSeventh = (fleet?.ships.length ?? 0) > 6;
-            const slotIndices = hasSeventh ? [0, 1, 2, 3, 4, 5, 6] : [0, 1, 2, 3, 4, 5];
-
+            const nextSupply = fatigueDetail?.supply?.valid ? fatigueDetail.nextSupplyAt : null;
+            const supplyTime = nextSupply && (nextSupply > now ? clock(nextSupply) : '母港確認');
+            const status = !isObserved ? '未観測' :
+              isExpedition ? (missionEndAt ? '遠征 ' + clock(missionEndAt) : '出撃中') :
+              showSupplyWarning ? '給糧不足' :
+              supplyTime ? (fatigueDetail?.supplyEstimated ? '推定給糧 ' : '給糧 ') + supplyTime :
+              isAnchorage ? '泊地 ' + (akashi?.endAt ? clock(akashi.endAt) : akashiDetail?.reason ?? '待機') :
+              isFatigue && fatigue?.endAt ? '疲労 ' + clock(fatigue.endAt) : '待機';
+            const title = '第' + slot + '艦隊';
+            const fdi = snapshot.fdiEvaluation.lockedSlots.includes(slot);
+            const details = () => open({
+              slot, label: title, warn: showSupplyWarning,
+              text: [
+                fleet?.name !== title && fleet?.name,
+                status, isExpedition && missionName, supplyReasons.join('・'),
+                supplyTime && !status.includes('給糧') && '次回給糧 ' + supplyTime,
+                isFatigue && !status.startsWith('疲労') && fatigue?.endAt && '疲労回復 ' + clock(fatigue.endAt),
+                isAnchorage && akashi?.endAt && '泊地修理 ' + clock(akashi.endAt),
+                fatigueDetail?.minCond != null && '最低Cond ' + fatigueDetail.minCond,
+                fdi && 'FDI ロック中',
+              ].filter(Boolean).join('\n'),
+            });
             return (
-              <div
-                key={slot}
-                className={`fleet-card ${stateClass} ${linkedKey === fleetLinkKey ? 'is-linked' : ''}`}
-                onMouseEnter={() => setHoveredKey(fleetLinkKey)}
-                onMouseLeave={() => setHoveredKey(null)}
-              >
-                <div className="fleet-head">
-                  <div className="fleet-head-left">
-                    <span className="fleet-title">
-                      第{slot}艦隊 {fleet?.name && fleet.name !== `第${slot}艦隊` ? fleet.name : ''}
-                    </span>
-                    {!isObserved && <span className="badge">未観測</span>}
-                    {isObserved && isExpedition && (
-                      <>
-                        <span className="badge badge-accent">遠征中</span>
-                        <span className="fleet-mission-name" title={missionName}>
-                          {missionName}
-                        </span>
-                        {missionEndAt && (
-                          <span className="fleet-clock-accent tabular">
-                            {formatTargetTime(missionEndAt, now, snapshot.timeMode)}
-                          </span>
-                        )}
-                      </>
+              <article key={slot} className={linkedKey === 'fleet:' + slot ? 'linked' : ''}>
+                <header className="fleet-head">
+                  <button className="summary" onClick={details}>
+                    <strong>{title}</strong>
+                    {fdi && <b className="warn">FDI</b>}
+                    <span className={showSupplyWarning || isFatigue && !supplyTime ? 'warn' : 'accent'}>{status}</span>
+                  </button>
+                  <div className="tools">
+                    {!calc.fatiguePresets.includes(effectiveTarget) && (
+                      <button aria-pressed={true} aria-label={title + 'の目標と詳細'} onClick={details}>
+                        {effectiveTarget}
+                      </button>
                     )}
-                    {isObserved && !isExpedition && isAnchorage && (
-                      <span className="badge badge-ok">
-                        泊地{' '}
-                        {akashi?.state === 'active' && akashi.endAt
-                          ? formatTargetTime(akashi.endAt, now, snapshot.timeMode)
-                          : akashiDetail?.reason ?? '待機'}
-                      </span>
-                    )}
-                    {isObserved && !isExpedition && isFatigue && fatigue?.endAt && (
-                      <span className="badge badge-warn">
-                        疲労 {formatTargetTime(fatigue.endAt, now, snapshot.timeMode)}
-                      </span>
-                    )}
-                    {isObserved && !isExpedition && !isAnchorage && !isFatigue && (
-                      <span className="badge">待機</span>
-                    )}
-                    {snapshot.fdiEvaluation.lockedSlots.includes(slot) && (
-                      <span className="badge badge-warn">FDI</span>
-                    )}
-                  </div>
-                  <div className="fleet-head-right">
-                    <div className="cond-flow">
-                      {fatigueDetail?.minCond !== null && fatigueDetail?.minCond !== undefined && (
-                        <>
-                          {(() => {
-                            const meta = condMeta(fatigueDetail.minCond);
-                            return (
-                              <span
-                                className={`cond-pill ${meta.cls}`}
-                                title={`最小コンディション: ${fatigueDetail.minCond} / 目標: ${fatigueDetail.target}`}
-                              >
-                                {meta.prefix}
-                                {fatigueDetail.minCond}
-                              </span>
-                            );
-                          })()}
-                          <span className="cond-arrow">→</span>
-                        </>
-                      )}
-                      <div className="cond-segment">
-                        {snapshot.cloudSettings.calculation.fatiguePresets.map((preset) => (
-                          <button
-                            key={preset}
-                            type="button"
-                            className={currentTarget === preset ? 'active' : ''}
-                            title={`疲労回復の目標コンディションを ${preset} に設定`}
-                            onClick={() => {
-                              const nextVal = currentTarget === preset ? null : preset;
-                              void sendBgMessage({
-                                type: 'patch-cloud-settings',
-                                patch: { calculation: { fatigueTargets: { [slotKey]: nextVal } } },
-                              });
-                            }}
-                          >
-                            {preset}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      className={`fleet-lock-btn ${isLocked ? 'active' : ''}`}
-                      title={isLocked ? '手動ロック中' : '手動ロック'}
-                      onClick={() => {
-                        const next = isLocked
-                          ? snapshot.fdiSettings.manualLockedFleets.filter((s) => s !== slot)
-                          : [...snapshot.fdiSettings.manualLockedFleets, slot];
-                        void sendBgMessage({
-                          type: 'fdi-settings',
-                          patch: { manualLockedFleets: next },
-                        });
-                      }}
-                    >
-                      {isLocked ? '🔒' : '🔓'}
+                    {presets(slot)}
+                    <button aria-label={title + 'の手動ロック'} aria-pressed={isLocked} onClick={() => {
+                      const manualLockedFleets = isLocked
+                        ? snapshot.fdiSettings.manualLockedFleets.filter(s => s !== slot)
+                        : [...snapshot.fdiSettings.manualLockedFleets, slot];
+                      void sendBgMessage({ type: 'fdi-settings', patch: { manualLockedFleets } });
+                    }}>
+                      <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" fill="none" strokeWidth="2">
+                        <path d={'M5 10h14v11H5z M8 10V7a4 4 0 0 1 8 0' + (isLocked ? 'v3' : '') + ' M12 14v3'} />
+                      </svg>
                     </button>
                   </div>
-                </div>
-
-                <div className={`fleet-ships ${hasSeventh ? 'has-seventh' : ''}`}>
+                </header>
                   {slotIndices.map((idx) => {
                     const sid = fleet?.ships[idx];
                     const ship = sid ? snapshot.gameState.ships[sid] : undefined;
                     const mst = ship ? snapshot.gameState.masterShips[ship.shipId] : undefined;
-                    if (!ship) {
-                      return (
-                        <div key={idx} className="fleet-ship-cell is-empty">
-                          <span className="hp-text">-</span>
-                        </div>
-                      );
-                    }
+                    if (!ship) return <div className="ship" key={idx}><small>{idx+1}</small></div>;
 
                     const meta = condMeta(ship.cond);
                     const isRepairTarget =
@@ -667,190 +431,46 @@ function PopupApp() {
                       Math.min(100, Math.round((displayHp / Math.max(1, ship.maxHp)) * 100)),
                     );
                     const shipName = mst?.name ?? `艦#${ship.shipId}`;
-
+                    const level = hpClass(displayHp, ship.maxHp);
+                    const damage = level === 'hp-crit' ? '大破' : level === 'hp-low' ? '中破' :
+                      level === 'hp-mid' ? '小破' : '';
+                    const heal = akashiProg?.projectedHp;
+                    const hp = displayHp + (heal && heal > displayHp ? '→' + heal : '') + '/' + ship.maxHp;
+                    const next = akashiProg?.nextAt;
                     return (
-                      <div
-                        key={ship.id}
-                        className={`fleet-ship-cell ${akashiProg ? 'is-healing' : ''}`}
-                      >
-                        <div className="fleet-ship-top">
-                          <span className="fleet-ship-name" title={shipName}>
-                            {shipName}
-                          </span>
-                          <span
-                            className={`cond-pill ${meta.cls}`}
-                            title={`コンディション: ${ship.cond}`}
-                          >
-                            {meta.prefix}
-                            {ship.cond}
-                          </span>
-                        </div>
-                        <div className="fleet-ship-hp">
-                          <div className="hp-bar-track">
-                            <div
-                              className={`hp-bar-fill ${hpClass(displayHp, ship.maxHp)}`}
-                              style={{ width: `${hpPct}%` }}
-                            />
-                          </div>
-                          <span className="hp-text">
-                            {akashiProg && akashiProg.projectedHp !== null && akashiProg.projectedHp > displayHp ? (
-                              <>
-                                {displayHp}→<span className="hp-heal-target">{akashiProg.projectedHp}</span>/{ship.maxHp}
-                              </>
-                            ) : (
-                              `${displayHp}/${ship.maxHp}`
-                            )}
-                          </span>
-                          {akashiProg?.nextAt && (
-                            <span
-                              className="ship-heal-cd tabular"
-                              title={`次回HP回復: ${formatJstDateTime(akashiProg.nextAt)}`}
-                            >
-                              {formatRemaining(akashiProg.nextAt, now)}
-                            </span>
-                          )}
-                        </div>
-                      </div>
+                      <button key={ship.id} className={'ship ' + level} onClick={() => open({
+                        label: shipName,
+                        text: [title, damage, '耐久 ' + hp, 'Cond ' + ship.cond,
+                          next && '次回HP回復 ' + formatJstDateTime(next)].filter(Boolean).join('　'),
+                      })}>
+                        <small>{idx + 1}</small>
+                        <span className="name">{shipName}</span>
+                        <span className="condition">{damage || (next ? clock(next) : '')}</span>
+                        <span className="bar"><i style={{width: hpPct + '%'}} /></span>
+                        <span className="hp">{hp}</span>
+                        <b className={meta.cls}>{meta.prefix}{ship.cond}</b>
+                      </button>
                     );
                   })}
-                </div>
-
-                {showSupplyWarning && (
-                  <div className="fleet-supply-warn">
-                    <span className="fleet-supply-label">母港給糧不足:</span>
-                    <span className="fleet-supply-reasons" title={supplyReasons.join(' / ')}>
-                      {supplyReasons.join('・')}
-                    </span>
-                    <button
-                      type="button"
-                      className="fleet-supply-reset"
-                      onClick={() =>
-                        void sendBgMessage({
-                          type: 'patch-cloud-settings',
-                          patch: { calculation: { fatigueTargets: { [slotKey]: 49 } } },
-                        })
-                      }
-                    >
-                      49に戻す
-                    </button>
-                  </div>
-                )}
-              </div>
+              </article>
             );
           })}
-        </div>
-
-        <div className="dock-pane">
-          <div className="dock-group">
-            <div className="dock-group-head">
-              <span>入渠ドック</span>
-              <span className="muted tabular">
-                {openRepairCount > 0 ? `${activeRepairCount}/${openRepairCount}` : '—'}
-              </span>
-            </div>
-            {[1, 2, 3, 4].map((slot) => {
-              const dock = snapshot.gameState.ndocks[slot];
-              const t = snapshot.timers.find((x) => x.id === `repair:${slot}`);
-              const isObserved = dock !== undefined;
-              const isLocked = isObserved && dock.state < 0;
-              const isEmpty = isObserved && dock.state === 0;
-              const isActive = isObserved && dock.state > 0;
-              const dockLinkKey = isActive ? `ndock:${slot}` : null;
-
-              const badgeText = !isObserved
-                ? '未観測'
-                : isLocked
-                  ? '未開放'
-                  : isEmpty
-                    ? '空き'
-                    : '入渠';
-
-              return (
-                <div
-                  key={slot}
-                  className={`dock-row ${!isObserved || isLocked ? 'is-locked' : isEmpty ? 'is-empty' : ''} ${
-                    dockLinkKey && linkedKey === dockLinkKey ? 'is-linked' : ''
-                  }`}
-                  onMouseEnter={dockLinkKey ? () => setHoveredKey(dockLinkKey) : undefined}
-                  onMouseLeave={dockLinkKey ? () => setHoveredKey(null) : undefined}
-                >
-                  <span className="dock-row-slot">#{slot}</span>
-                  <span className={`badge ${isActive ? 'badge-accent' : ''}`}>{badgeText}</span>
-                  <span className="dock-row-name">{isActive ? t?.name || '入渠中' : '-'}</span>
-                  <span className="dock-row-time tabular">
-                    {isActive && t?.endAt ? formatTargetTime(t.endAt, now, snapshot.timeMode) : '-'}
-                  </span>
-                </div>
-              );
-            })}
+      </section>
+      <Docks view={snapshot} now={now} linked={linkedKey} open={open} />
+      <dialog ref={dialogRef} aria-labelledby="detail-title">
+        <strong id="detail-title">{detail?.label}</strong>
+        <p>{detail?.text}</p>
+        {dialogSlot !== undefined && <>
+          <p>目標Cond　{targetFor(dialogSlot)}</p>
+          <div className="targets">
+            {presets(dialogSlot)}
+            <button onClick={() => changeTarget(dialogSlot, null)}>既定に戻す</button>
+            {detail?.warn && <button onClick={() => changeTarget(dialogSlot, 49)}>49に戻す</button>}
           </div>
-
-          <div className="dock-group">
-            <div className="dock-group-head">
-              <span>建造ドック</span>
-              <span className="muted tabular">
-                {openBuildCount > 0 ? `${activeBuildCount}/${openBuildCount}` : '—'}
-              </span>
-            </div>
-            {[1, 2, 3, 4].map((slot) => {
-              const dock = snapshot.gameState.kdocks[slot];
-              const t = snapshot.timers.find((x) => x.id === `build:${slot}`);
-              const isObserved = dock !== undefined;
-              const isLocked = isObserved && dock.state < 0;
-              const isEmpty = isObserved && dock.state === 0;
-              const isComplete = isObserved && dock.state === 3;
-              const isActive = isObserved && dock.state > 0 && !isComplete;
-              const dockLinkKey = isActive ? `kdock:${slot}` : null;
-
-              const badgeText = !isObserved
-                ? '未観測'
-                : isLocked
-                  ? '未開放'
-                  : isEmpty
-                    ? '空き'
-                    : isComplete
-                      ? '完了'
-                      : '建造';
-
-              const name =
-                isActive || isComplete
-                  ? snapshot.cloudSettings.hideBuildName
-                    ? '艦名非表示'
-                    : t?.name || '建造中'
-                  : '-';
-
-              return (
-                <div
-                  key={slot}
-                  className={`dock-row ${!isObserved || isLocked ? 'is-locked' : isEmpty ? 'is-empty' : ''} ${
-                    dockLinkKey && linkedKey === dockLinkKey ? 'is-linked' : ''
-                  }`}
-                  onMouseEnter={dockLinkKey ? () => setHoveredKey(dockLinkKey) : undefined}
-                  onMouseLeave={dockLinkKey ? () => setHoveredKey(null) : undefined}
-                >
-                  <span className="dock-row-slot">#{slot}</span>
-                  <span
-                    className={`badge ${
-                      isComplete ? 'badge-ok' : isActive ? 'badge-accent' : ''
-                    }`}
-                  >
-                    {badgeText}
-                  </span>
-                  <span className="dock-row-name">{name}</span>
-                  <span className="dock-row-time tabular">
-                    {isActive && t?.endAt
-                      ? formatTargetTime(t.endAt, now, snapshot.timeMode)
-                      : isComplete
-                        ? '完了'
-                        : '-'}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      </div>
-    </div>
+        </>}
+        <form method="dialog"><button>閉じる</button></form>
+      </dialog>
+    </main>
   );
 }
 

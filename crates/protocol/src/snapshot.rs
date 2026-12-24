@@ -27,6 +27,10 @@ fn fatigue_target<'de, D: Deserializer<'de>>(de: D) -> Result<u8, D::Error> {
     Ok(value)
 }
 
+fn optional_target<'de, D: Deserializer<'de>>(de: D) -> Result<Option<u8>, D::Error> {
+    fatigue_target(de).map(Some)
+}
+
 fn fleet_target<'de, D: Deserializer<'de>>(de: D) -> Result<Option<u8>, D::Error> {
     let value = Option::<u8>::deserialize(de)?;
     if value.is_some_and(|v| v > MAX_FATIGUE) {
@@ -53,6 +57,29 @@ pub struct Snapshot {
     pub settings: Settings,
     pub timers: Vec<CentralTimer>,
     pub diagnostics: DiagnosticsState,
+}
+
+impl Snapshot {
+    pub fn apply_timer_changes(&mut self, revision: u64, changes: Vec<CentralTimer>) {
+        if revision < self.revision {
+            return;
+        }
+        self.revision = revision;
+        for timer in changes {
+            let index = self.timers.iter().position(|old| old.id == timer.id);
+            if timer.kind == TimerKind::Manual
+                && matches!(timer.state, TimerState::Cancelled | TimerState::Complete)
+            {
+                if let Some(index) = index {
+                    self.timers.remove(index);
+                }
+            } else if let Some(index) = index {
+                self.timers[index] = timer;
+            } else {
+                self.timers.push(timer);
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -86,6 +113,12 @@ pub struct Categories {
 pub struct Calculation {
     #[serde(deserialize_with = "fatigue_target")]
     pub fatigue_target: u8,
+    #[serde(
+        default,
+        deserialize_with = "optional_target",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub nosaki_target: Option<u8>,
     #[serde(deserialize_with = "fatigue_presets")]
     pub fatigue_presets: Vec<u8>,
     pub fatigue_targets: FatigueTargets,

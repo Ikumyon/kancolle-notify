@@ -48,12 +48,11 @@ interface Props {
   state: LocalStateResponse;
   now: number;
   connected: boolean;
-  reload: () => Promise<void>;
   showInfo: (s: string) => void;
   showError: (e: unknown) => void;
 }
 
-export function Timers({ state, now, connected, reload, showInfo, showError }: Props) {
+export function Timers({ state, now, connected, showInfo, showError }: Props) {
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState('');
   const [minutes, setMinutes] = useState('30');
@@ -85,7 +84,6 @@ export function Timers({ state, now, connected, reload, showInfo, showError }: P
       setName('');
       setAdding(false);
       setFilter('all');
-      await reload();
     } catch (e) { showError(e); } finally { setBusy(false); }
   }
 
@@ -95,7 +93,6 @@ export function Timers({ state, now, connected, reload, showInfo, showError }: P
     try {
       await cancelManualTimer(t.id.replace(/^manual:/, ''));
       showInfo(t.name + ' の予約を取り消しました。');
-      await reload();
     } catch (e) { showError(e); } finally { setBusy(false); }
   }
 

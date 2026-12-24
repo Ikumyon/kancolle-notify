@@ -1,4 +1,4 @@
-import type { WsNotificationMessage } from '@kancolle-notify/contract';
+import type { CentralTimer, WsNotificationMessage } from '@kancolle-notify/contract';
 import {
   buildDesktopNotificationContent,
   buildDiscordEmbedPayload,
@@ -22,83 +22,67 @@ export async function dispatchDueDeliveries(
   env: Env,
   now: number,
   broadcastNotification: (msg: WsNotificationMessage) => number,
-): Promise<{ sentCount: number; timersChanged: boolean }> {
+): Promise<{ sentCount: number; timersChanged: boolean; removedTimers: CentralTimer[] }> {
   const dueRows = repo.listDueDeliveries(now);
-  if (dueRows.length === 0) {
-    return { sentCount: 0, timersChanged: false };
-  }
-
-  const settings = repo.getSettings();
+  const removedTimers: CentralTimer[] = [];
+  const manual = new Set<string>();
+  const started = Date.now();
   let sentCount = 0;
-  let timersChanged = false;
-  const completedManualTimers = new Set<string>();
 
   for (const row of dueRows) {
-    const rawTimer = repo.getTimer(row.timerId);
-    if (!rawTimer) {
-      repo.markDeliveryFailed(row.id, row.attempts + 1, '通知対象のタイマーを確認できません。');
+    // 外部送信を待つ間に、別の予約や設定に変更されている可能性がある。
+    if (!repo.isCurrent(row) || row.status !== 'pending' || row.nextTryAt > now) continue;
+    const timer = repo.getTimer(row.timerId);
+    const event = timer?.events.find((e) => e.id === row.eventId && e.endAt === row.eventEndAt);
+    if (!timer || timer.state !== 'active' || !event) {
+      repo.updateDelivery(row, 'failed');
+      repo.appendDiagLog('error', 'notify:timer', '通知対象のタイマーを確認できません。', now);
       continue;
     }
-    const maskedTimer = maskTimerForPublic(rawTimer, settings);
-
-    const formatInput: DeliveryFormatInput = {
-      timer: maskedTimer,
-      phase: row.phase,
+    const input: DeliveryFormatInput = {
+      timer: maskTimerForPublic(timer, repo.getSettings()),
+      phase: event.phase,
       eventEndAt: row.eventEndAt,
       dueAt: row.dueAt,
       sentAt: now,
       attempts: row.attempts + 1,
-      text: row.text ?? undefined,
+      text: event.text,
     };
-
-    const result = await sendToProvider(row, formatInput, env, now, broadcastNotification);
+    const result = await sendToProvider(row, input, env, now, broadcastNotification);
+    if (!repo.isCurrent(row)) continue;
+    if (timer.kind === 'manual') manual.add(timer.id);
     if (result.ok) {
-      repo.markDeliverySent(row.id, now);
+      repo.updateDelivery(row, 'sent');
       sentCount++;
-      const content = buildDesktopNotificationContent(formatInput);
-      repo.appendHistory(
-        {
-          id: `${row.timerId}:${row.eventId}:${row.revision}`,
-          kind: row.kind,
-          title: content.title,
-          body: content.body,
-          occurredAt: now,
-          channels: [row.provider],
-        },
-        now,
-      );
-      if (row.kind === 'manual' && row.phase === 'complete') {
-        completedManualTimers.add(row.timerId);
-      }
+      continue;
+    }
+    const error = result.error ?? '通知に失敗しました。';
+    repo.appendDiagLog('error', `notify:${row.provider}`,
+      result.uncertain ? `配信結果不明: ${error}` : error, now);
+    const attempts = row.attempts + 1;
+    // 応答を失った送信は相手が受け取った可能性があるため、再送は一度まで。
+    const uncertain = row.uncertain || Boolean(result.uncertain);
+    if (result.permanent || row.uncertain || attempts >= MAX_ATTEMPTS) {
+      repo.updateDelivery(row, 'failed', attempts, row.nextTryAt, row.dueAt, uncertain);
     } else {
-      const nextAttempts = row.attempts + 1;
-      const errMsg = result.error ?? 'delivery failed';
-      repo.appendDiagLog('error', `notify:${row.provider}`, errMsg, now);
-      if (result.permanent || nextAttempts >= MAX_ATTEMPTS) {
-        repo.markDeliveryFailed(row.id, nextAttempts, errMsg);
-      } else {
-        const delay = result.retryAfterMs ?? computeBackoffMs(nextAttempts);
-        repo.markDeliveryRetry(row.id, nextAttempts, now + delay, errMsg);
-      }
+      const delay = Math.max(1000, result.retryAfterMs ?? computeBackoffMs(attempts));
+      const next = now + Math.max(0, Date.now() - started) + delay;
+      repo.updateDelivery(row, row.status, attempts, next, row.dueAt, uncertain);
     }
   }
 
-  for (const timerId of completedManualTimers) {
-    if (!repo.hasPendingDeliveriesForTimer(timerId)) {
-      const t = repo.getTimer(timerId);
-      if (t && t.state === 'active') {
-        repo.upsertTimer({
-          ...t,
-          state: 'complete',
-          notifyAt: null,
-          updatedAt: now,
-        });
-        timersChanged = true;
-      }
-    }
+  for (const id of manual) {
+    if (repo.hasPendingDeliveriesForTimer(id)) continue;
+    const timer = repo.getTimer(id);
+    if (timer?.state !== 'active') continue;
+    const complete: CentralTimer = {
+      ...timer, state: 'complete', notifyAt: null, updatedAt: now, revision: repo.bumpRevision('manualRevision'),
+    };
+    repo.upsertTimer(complete);
+    removedTimers.push(complete);
   }
 
-  return { sentCount, timersChanged };
+  return { sentCount, timersChanged: removedTimers.length > 0, removedTimers };
 }
 
 async function sendToProvider(
@@ -128,13 +112,15 @@ async function sendToProvider(
 
   // desktop (WebSocket)
   const content = buildDesktopNotificationContent(input);
-  broadcastNotification({
+  const sent = broadcastNotification({
     type: 'notification',
-    kind: row.kind,
+    kind: input.timer.kind,
     title: content.title,
     body: content.body,
-    soundKind: row.kind,
+    soundKind: input.timer.kind,
     occurredAt: now,
   });
-  return { ok: true };
+  return sent > 0
+    ? { ok: true }
+    : { ok: false, permanent: true, error: 'Desktop が接続されていません。' };
 }

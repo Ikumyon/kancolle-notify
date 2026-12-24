@@ -13,6 +13,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "dequal": "^2.0.3",
     "valibot": "^1.0.0"
   }
 }

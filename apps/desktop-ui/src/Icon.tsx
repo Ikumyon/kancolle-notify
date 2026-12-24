@@ -2,7 +2,6 @@ import React from 'react';
 
 const paths = {
   timers: 'M12 5a8 8 0 1 0 .01 0M12 9v4l3 2M9 2h6M18 6l2-2',
-  history: 'M3 4v5h5M3.5 9a9 9 0 1 1 .5 7M12 7v5l3 2',
   cloud: 'M7 18h11a4 4 0 0 0 0-8A6.5 6.5 0 0 0 5 9a4.6 4.6 0 0 0 2 9Z',
   local: 'M5 3h14q2 0 2 2v9q0 2-2 2H5q-2 0-2-2V5q0-2 2-2ZM12 16v5m-5 0h10',
   connection: 'M10 13a5 5 0 0 0 7 .5l3-3a5 5 0 0 0-7-7L11 6m2 12-2 2a5 5 0 0 1-7-7l3-3a5 5 0 0 1 7 .5',

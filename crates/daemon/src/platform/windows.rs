@@ -3,12 +3,15 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 use tauri_winrt_notification::{Duration, IconCrop, Sound, Toast};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const AUMID_KEY: &str = r"HKCU\Software\Classes\AppUserModelId\kancolle.notify";
 const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_VALUE: &str = "KancolleNotifyDaemon";
+static CUSTOM_APPID: OnceLock<AtomicBool> = OnceLock::new();
 
 fn play_wav_async(path: &Path) {
     const SND_ASYNC: u32 = 0x0001;
@@ -47,7 +50,8 @@ pub fn send_notification(
     custom_sound: Option<&str>,
     custom_icon: Option<&str>,
 ) -> Result<(), String> {
-    let app_id = if is_custom_appid_enabled() {
+    let custom = CUSTOM_APPID.get_or_init(|| AtomicBool::new(query_custom_appid()));
+    let app_id = if custom.load(Ordering::Relaxed) {
         "kancolle.notify"
     } else {
         Toast::POWERSHELL_APP_ID
@@ -77,6 +81,14 @@ pub fn send_notification(
 }
 
 pub fn is_custom_appid_enabled() -> bool {
+    let enabled = query_custom_appid();
+    CUSTOM_APPID
+        .get_or_init(|| AtomicBool::new(enabled))
+        .store(enabled, Ordering::Relaxed);
+    enabled
+}
+
+fn query_custom_appid() -> bool {
     Command::new("reg")
         .args(["query", AUMID_KEY, "/v", "DisplayName"])
         .creation_flags(CREATE_NO_WINDOW)
@@ -102,6 +114,9 @@ pub fn enable_custom_appid(base_dir: &Path) -> Result<(), String> {
     if !out1.status.success() {
         return Err("DisplayName の登録に失敗しました".to_string());
     }
+    if let Some(cached) = CUSTOM_APPID.get() {
+        cached.store(true, Ordering::Relaxed);
+    }
 
     let out2 = Command::new("reg")
         .args([
@@ -125,10 +140,15 @@ pub fn enable_custom_appid(base_dir: &Path) -> Result<(), String> {
 }
 
 pub fn disable_custom_appid() -> Result<(), String> {
-    let _ = Command::new("reg")
+    let result = Command::new("reg")
         .args(["delete", AUMID_KEY, "/f"])
         .creation_flags(CREATE_NO_WINDOW)
         .output();
+    if result.is_ok_and(|output| output.status.success()) {
+        if let Some(cached) = CUSTOM_APPID.get() {
+            cached.store(false, Ordering::Relaxed);
+        }
+    }
     Ok(())
 }
 

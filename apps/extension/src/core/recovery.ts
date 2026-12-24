@@ -10,6 +10,13 @@ import type {
 const MIN_REPAIR_MS = 1_200_000;
 const REPAIR_MINUTE_MS = 60_000;
 const SUPPLY_SHIP_IDS = new Set([996, 1002]);
+export const SUPPLY_INTERVAL_MS = 15 * 60_000;
+
+export function hasNosaki(state: GameState, slot: number): boolean {
+  return state.fleets[slot]?.ships.slice(0, 2).some((id) =>
+    SUPPLY_SHIP_IDS.has(state.ships[id]?.shipId ?? 0),
+  ) ?? false;
+}
 
 function minuteCeil(ms: number): number {
   return Math.ceil(ms / REPAIR_MINUTE_MS) * REPAIR_MINUTE_MS;
@@ -305,149 +312,106 @@ export function diagnoseSupplyShip(
   return null;
 }
 
+// 通常回復の観測時刻が更新されても、給糧の15分周期はずらさない。
+function predictRecovery(
+  cond: number,
+  target: number,
+  condAt: number,
+  nextSupplyAt: number | null,
+  boost: number,
+): number {
+  const naturalInterval = 3 * 60_000;
+  let natural = condAt + naturalInterval;
+  let supply = nextSupplyAt ?? Infinity;
+  if (supply < condAt) {
+    supply += Math.ceil((condAt - supply) / SUPPLY_INTERVAL_MS) * SUPPLY_INTERVAL_MS;
+  }
+  let at = condAt;
+  while (cond < target) {
+    at = Math.min(cond < 49 ? natural : Infinity, supply);
+    if (!Number.isFinite(at)) return at;
+    if (at === natural && cond < 49) {
+      cond = Math.min(49, cond + 3);
+      natural += naturalInterval;
+    }
+    if (at === supply) {
+      cond = Math.min(54, cond + boost);
+      supply += SUPPLY_INTERVAL_MS;
+    }
+  }
+  return at;
+}
+
 export function evaluateFatigueForFleet(
   slot: number,
   state: GameState,
   calc: Settings['calculation'],
   inDockIds: Set<number>,
 ): { timer: CentralTimer; detail: FatigueDetail } {
-  const baseId = `fatigue:${slot}`;
   const fleet = state.fleets[slot];
   const slotKey = String(slot) as '1' | '2' | '3' | '4';
-  const target = calc.fatigueTargets[slotKey] ?? calc.fatigueTarget;
-
-  if (target <= 0 || !fleet || fleet.ships.length === 0) {
-    return {
-      timer: {
-        id: baseId,
-        kind: 'fatigue',
-        slot,
-        name: fleet?.name ?? `第${slot}艦隊`,
-        state: 'empty',
-        startAt: null,
-        endAt: null,
-        events: [{ id: 'complete', phase: 'complete', endAt: null }],
-      },
-      detail: { minCond: null, target, stoppedAt49: false, supply: null },
-    };
-  }
-
-  const rawShips = fleet.ships.map((sid) => state.ships[sid]);
-  if (rawShips.some((s) => s === undefined)) {
-    return {
-      timer: {
-        id: baseId,
-        kind: 'fatigue',
-        slot,
-        name: fleet.name,
-        state: 'pending',
-        startAt: null,
-        endAt: null,
-        events: [{ id: 'complete', phase: 'complete', endAt: null }],
-      },
-      detail: { minCond: null, target, stoppedAt49: false, supply: null },
-    };
-  }
-  const ships = rawShips as ShipState[];
-
-  const minCond = Math.min(...ships.map((s) => s.cond));
-  const away = Boolean(state.awayFleets[slot]) || fleet.mission[0] !== 0;
-  const supply = diagnoseSupplyShip(ships, state, inDockIds, away);
-
-  if (
-    !state.portReady ||
-    away ||
-    ships.some((s) => inDockIds.has(s.id) || s.condAt === null)
-  ) {
-    return {
-      timer: {
-        id: baseId,
-        kind: 'fatigue',
-        slot,
-        name: fleet.name,
-        state: 'pending',
-        startAt: null,
-        endAt: null,
-        events: [{ id: 'complete', phase: 'complete', endAt: null }],
-      },
-      detail: { minCond, target, stoppedAt49: false, supply },
-    };
-  }
-
-  const supplyValid = Boolean(supply?.valid);
-  const simConds = ships.map((s) => {
-    const isSupplySelf = supplyValid && SUPPLY_SHIP_IDS.has(s.shipId);
-    const shipTarget = isSupplySelf || !supplyValid ? Math.min(target, 49) : target;
-    return { cond: s.cond, shipTarget, isSupplySelf };
-  });
-
-  if (simConds.every((c) => c.cond >= c.shipTarget)) {
-    return {
-      timer: {
-        id: baseId,
-        kind: 'fatigue',
-        slot,
-        name: fleet.name,
-        state: 'complete',
-        startAt: null,
-        endAt: null,
-        events: [{ id: 'complete', phase: 'complete', endAt: null }],
-      },
-      detail: {
-        minCond,
-        target,
-        stoppedAt49: target > 49 && !supplyValid,
-        supply,
-      },
-    };
-  }
-
-  const condAts = ships.map((s) => s.condAt as number);
-  const startAt =
-    supplyValid && state.portSupplyAt[slot] !== undefined
-      ? state.portSupplyAt[slot]
-      : Math.max(...condAts);
-
-  let elapsedMin = 0;
-  while (elapsedMin < 360) {
-    elapsedMin += 3;
-    for (const c of simConds) {
-      if (c.cond < 49) {
-        c.cond = Math.min(49, c.cond + 3);
-      }
-      if (supplyValid && elapsedMin % 15 === 0 && !c.isSupplySelf && c.cond < 54) {
-        c.cond = Math.min(54, c.cond + (supply?.boost ?? 2));
-      }
-    }
-    if (simConds.every((c) => c.cond >= c.shipTarget)) {
-      const endAt = startAt + elapsedMin * 60_000;
-      return {
-        timer: {
-          id: baseId,
-          kind: 'fatigue',
-          slot,
-          name: fleet.name,
-          state: 'active',
-          startAt,
-          endAt,
-          events: [{ id: 'complete', phase: 'complete', endAt }],
-        },
-        detail: { minCond, target, stoppedAt49: false, supply },
-      };
-    }
-  }
-
-  return {
-    timer: {
-      id: baseId,
+  const placed = hasNosaki(state, slot);
+  const target = placed
+    ? state.nosakiTargets[slot] ?? calc.nosakiTarget ?? calc.fatigueTarget
+    : calc.fatigueTargets[slotKey] ?? calc.fatigueTarget;
+  const anchor = placed ? state.portSupplyAt[slot] : undefined;
+  const nextSupplyAt = anchor === undefined ? null : anchor + SUPPLY_INTERVAL_MS;
+  const detail: FatigueDetail = {
+    target,
+    minCond: null,
+    stoppedAt49: false,
+    supply: null,
+    nextSupplyAt,
+    supplyEstimated: placed && Boolean(state.supplyEstimated[slot]),
+  };
+  function result(status: CentralTimer['state'], startAt: number | null = null, endAt: number | null = null) {
+    const timer: CentralTimer = {
+      id: `fatigue:${slot}`,
       kind: 'fatigue',
       slot,
-      name: fleet.name,
-      state: 'pending',
+      name: fleet?.name ?? `第${slot}艦隊`,
+      state: status,
       startAt,
-      endAt: null,
-      events: [{ id: 'complete', phase: 'complete', endAt: null }],
-    },
-    detail: { minCond, target, stoppedAt49: false, supply },
-  };
+      endAt,
+      events: [{ id: 'complete', phase: 'complete', endAt }],
+    };
+    return { timer, detail };
+  }
+
+  if (!fleet) return result('pending');
+  if (!fleet.ships.length) return result('empty');
+  const ships = fleet.ships.map((id) => state.ships[id]);
+  if (!ships.every((ship): ship is ShipState => ship !== undefined)) return result('pending');
+  const away = Boolean(state.awayFleets[slot]) || fleet.mission[0] !== 0 || state.sortieFleets.includes(slot);
+  const supply = diagnoseSupplyShip(ships, state, inDockIds, away);
+  detail.supply = supply;
+  detail.minCond = Math.min(...ships.map((ship) => ship.cond));
+  if (target <= 0 || away || ships.some((ship) => inDockIds.has(ship.id))) return result('empty');
+  if (
+    (placed ? anchor === undefined : !state.portReady) ||
+    ships.some((ship) => ship.condAt === null)
+  ) return result('pending');
+
+  const naturalStart = Math.max(...ships.map((ship) => ship.condAt as number));
+  const startAt = supply?.valid && anchor !== undefined ? anchor : naturalStart;
+  let endAt: number | null = null;
+  for (const ship of ships) {
+    const receivesSupply = supply?.valid && !SUPPLY_SHIP_IDS.has(ship.shipId);
+    const shipTarget = receivesSupply ? target : Math.min(target, 49);
+    if (ship.cond >= shipTarget) continue;
+    const at = predictRecovery(
+      ship.cond,
+      shipTarget,
+      supply?.valid ? Math.max(startAt, ship.condAt as number) : naturalStart,
+      receivesSupply ? nextSupplyAt : null,
+      supply?.boost ?? 0,
+    );
+    if (!Number.isFinite(at)) return result('pending');
+    endAt = Math.max(endAt ?? 0, at);
+  }
+  if (endAt === null) {
+    detail.stoppedAt49 = target > 49 && !supply?.valid;
+    return result('complete');
+  }
+  return result('active', startAt, endAt);
 }

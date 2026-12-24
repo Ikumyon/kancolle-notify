@@ -1,6 +1,6 @@
 import type { SettingsPatch } from '@kancolle-notify/contract';
 import type {
-  ExtensionViewSnapshot,
+  ExtensionViews,
   FdiEvaluation,
   FdiSettings,
   ObservedApi,
@@ -12,12 +12,12 @@ export type ExtensionMessage =
   | { type: 'fdi-read' }
   | { type: 'fdi-dismiss' }
   | { type: 'fdi-settings'; patch: Partial<FdiSettings> }
-  | { type: 'view-read' }
+  | { type: 'view-read'; view: keyof ExtensionViews }
   | { type: 'retry-sync' }
   | { type: 'set-time-mode'; mode: 'remain' | 'end' }
+  | { type: 'set-nosaki-target'; slot: number; target: number | null }
   | { type: 'configure-server'; serverUrl: string; deviceToken: string }
   | { type: 'patch-cloud-settings'; patch: SettingsPatch }
-  | { type: 'refresh-cloud-settings' }
   | { type: 'manual-list' }
   | { type: 'manual-create'; requestId: string; name: string; endAt: number }
   | { type: 'manual-cancel'; id: string }
@@ -28,6 +28,6 @@ export type ExtensionPushEvent =
   | { type: 'view-changed' }
   | { type: 'fdiSnapshot'; fdi: FdiEvaluation };
 
-export type ViewReadResponse = { ok: true; snapshot: ExtensionViewSnapshot };
+export type ViewReadResponse<K extends keyof ExtensionViews> = { ok: true; snapshot: ExtensionViews[K] };
 export type FdiReadResponse = { ok: true; fdi: FdiEvaluation };
 export type GenericOkResponse = { ok: boolean; error?: string; data?: unknown };

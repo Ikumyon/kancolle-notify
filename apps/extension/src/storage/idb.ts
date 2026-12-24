@@ -1,89 +1,91 @@
-import type { PendingBatchRecord, SyncHistoryItem } from '../core/types.ts';
+import { openDB, type DBSchema } from 'idb';
+import { dequal } from 'dequal/lite';
+import { createInitialGameState } from '../core/game.ts';
+import type { CentralTimer } from '@kancolle-notify/contract';
+import type { FdiScreen, GameState } from '../core/types.ts';
+import type { Slot, Slots } from '../sync/slots.ts';
 
-const DB_NAME = 'kancolle-notify-ext';
-const DB_VERSION = 1;
-
-function openDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains('pending_batches')) {
-        db.createObjectStore('pending_batches', { keyPath: 'sequence' });
-      }
-      if (!db.objectStoreNames.contains('sync_history')) {
-        db.createObjectStore('sync_history', { keyPath: 'sequence' });
-      }
-      if (!db.objectStoreNames.contains('kv')) {
-        db.createObjectStore('kv', { keyPath: 'key' });
-      }
-    };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  });
+export interface Session {
+  id: string;
+  initialized: boolean;
+  manualRevision?: number;
+  settingsRevision?: number;
+  error?: string;
+  attempts?: number;
+  retryAt?: number;
+}
+export interface Runtime {
+  session: Session;
+  screen: FdiScreen;
+  dismissed: boolean;
+  tabId: number | null;
+  manual: CentralTimer[];
+  game: GameState;
+  slots: Slots;
 }
 
-async function withStore<T>(
-  storeName: string,
-  mode: IDBTransactionMode,
-  fn: (store: IDBObjectStore) => IDBRequest<T>,
-): Promise<T> {
-  const db = await openDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(storeName, mode);
-    const store = tx.objectStore(storeName);
-    const req = fn(store);
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-    tx.oncomplete = () => db.close();
-    tx.onerror = () => db.close();
-  });
+interface StateDB extends DBSchema {
+  runtime: { key: string; value: Omit<Runtime, 'game' | 'slots' | 'manual'> };
+  game: { key: keyof GameState; value: GameState[keyof GameState] };
+  slots: { key: string; value: Slot };
+  manual: { key: string; value: CentralTimer[] };
 }
 
-export async function getKv<T>(key: string): Promise<T | null> {
-  const row = await withStore<{ key: string; value: T } | undefined>('kv', 'readonly', (s) =>
-    s.get(key),
-  );
-  return row ? row.value : null;
+// 起動時に一度だけ読み込む。マスターは可変状態と別のキーに保持する。
+const database = openDB<StateDB>('kancolle-notify-session', 1, {
+  upgrade(db) {
+    db.createObjectStore('runtime');
+    db.createObjectStore('game');
+    db.createObjectStore('slots');
+    db.createObjectStore('manual');
+  },
+});
+let saved: Runtime | undefined;
+
+export async function restore(): Promise<Runtime | undefined> {
+  const db = await database;
+  const tx = db.transaction(['runtime', 'game', 'slots', 'manual']);
+  const [meta, gameKeys, values, ids, slots, manual] = await Promise.all([
+    tx.objectStore('runtime').get('current'),
+    tx.objectStore('game').getAllKeys(),
+    tx.objectStore('game').getAll(),
+    tx.objectStore('slots').getAllKeys(),
+    tx.objectStore('slots').getAll(),
+    tx.objectStore('manual').get('current'),
+  ]);
+  if (!meta) return undefined;
+  const game = Object.assign(createInitialGameState(), Object.fromEntries(gameKeys.map((k, i) => [k, values[i]])));
+  saved = { ...meta, game, slots: Object.fromEntries(ids.map((id, i) => [id, slots[i]!])), manual: manual ?? [] };
+  return { ...saved, slots: { ...saved.slots } };
 }
 
-export async function setKv<T>(key: string, value: T): Promise<void> {
-  await withStore('kv', 'readwrite', (s) => s.put({ key, value }));
-}
-
-export async function allocateNextSequence(): Promise<number> {
-  const current = (await getKv<number>('nextSequence')) ?? 1;
-  await setKv('nextSequence', current + 1);
-  return current;
-}
-
-export async function putPendingBatch(record: PendingBatchRecord): Promise<void> {
-  await withStore('pending_batches', 'readwrite', (s) => s.put(record));
-}
-
-export async function listPendingBatches(): Promise<PendingBatchRecord[]> {
-  const rows = await withStore<PendingBatchRecord[]>('pending_batches', 'readonly', (s) =>
-    s.getAll(),
-  );
-  return rows.sort((a, b) => a.sequence - b.sequence);
-}
-
-export async function deletePendingBatch(sequence: number): Promise<void> {
-  await withStore('pending_batches', 'readwrite', (s) => s.delete(sequence));
-}
-
-export async function appendSyncHistory(item: SyncHistoryItem): Promise<void> {
-  await withStore('sync_history', 'readwrite', (s) => s.put(item));
-  const all = await listSyncHistory();
-  if (all.length > 30) {
-    const toDelete = all.slice(30);
-    for (const old of toDelete) {
-      await withStore('sync_history', 'readwrite', (s) => s.delete(old.sequence));
+// 枠の控えと未確定変更を同じレコードで確定する。通信中は取引を保持しない。
+let writes = Promise.resolve();
+export function persist(runtime: Runtime): Promise<void> {
+  const snapshot = { ...runtime, slots: { ...runtime.slots } };
+  const task = writes.then(async () => {
+    const { game, slots, manual, ...meta } = snapshot;
+    const keys = (Object.keys(game) as (keyof GameState)[]).filter(k =>
+      k !== 'lastObservedAt' && k !== 'lastApi' && !dequal(game[k], saved?.game[k]));
+    const changed = [...new Set([...Object.keys(saved?.slots ?? {}), ...Object.keys(slots)])]
+      .filter(id => !dequal(saved?.slots[id], slots[id]));
+    const saveMeta = !saved || !dequal(saved.session, meta.session) ||
+      saved.screen !== meta.screen || saved.dismissed !== meta.dismissed || saved.tabId !== meta.tabId;
+    const saveManual = !dequal(saved?.manual, manual);
+    if (!keys.length && !changed.length && !saveMeta && !saveManual) return;
+    const db = await database;
+    const tx = db.transaction(['runtime', 'game', 'slots', 'manual'], 'readwrite');
+    if (saveMeta) void tx.objectStore('runtime').put(meta, 'current');
+    if (saveManual) void tx.objectStore('manual').put(manual, 'current');
+    for (const key of keys) void tx.objectStore('game').put(game[key], key);
+    for (const id of changed) {
+      const slot = slots[id];
+      if (slot) void tx.objectStore('slots').put(slot, id);
+      else void tx.objectStore('slots').delete(id);
     }
-  }
-}
-
-export async function listSyncHistory(): Promise<SyncHistoryItem[]> {
-  const rows = await withStore<SyncHistoryItem[]>('sync_history', 'readonly', (s) => s.getAll());
-  return rows.sort((a, b) => b.sequence - a.sequence);
+    await tx.done;
+    saved = snapshot;
+  });
+  writes = task.catch(() => {});
+  return task;
 }

@@ -1,22 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  NOTIFICATION_HISTORY_LIMIT,
   type DeviceInfo,
   type DiagLogEntry,
-  type HistoryEntry,
   type InviteCreateResponse,
-  type TimerKind,
 } from '@kancolle-notify/contract';
 import {
-  createInvite, fetchCloudStatus, fetchDevices, fetchDiagnosticsLogs,
+  createInvite, fetchDevices, fetchDiagnosticsLogs,
   revokeDevice, setDiagnostics, type LocalStateResponse,
 } from './api.ts';
 import './activity.css';
 
 type ActivityData =
   | { page: 'devices'; rows: DeviceInfo[] }
-  | { page: 'diagnostics'; rows: DiagLogEntry[] }
-  | { page: 'history'; rows: HistoryEntry[] };
+  | { page: 'diagnostics'; rows: DiagLogEntry[] };
 
 interface ActivityProps {
   page: ActivityData['page'] | null;
@@ -25,13 +21,8 @@ interface ActivityProps {
   revision: number;
   showInfo: (text: string) => void;
   showError: (error: unknown) => void;
-  reload: () => Promise<void>;
 }
 
-const kinds: Record<TimerKind, string> = {
-  expedition: '遠征', repair: '入渠', build: '建造',
-  fatigue: '疲労回復', akashi: '泊地修理', manual: '手動予約',
-};
 const dateTime = new Intl.DateTimeFormat('ja-JP', { dateStyle: 'medium', timeStyle: 'medium' });
 
 async function fetchPage(page: ActivityData['page']): Promise<ActivityData> {
@@ -40,10 +31,6 @@ async function fetchPage(page: ActivityData['page']): Promise<ActivityData> {
       return { page, rows: (await fetchDevices()).devices };
     case 'diagnostics':
       return { page, rows: (await fetchDiagnosticsLogs()).logs };
-    case 'history': {
-      const { history } = await fetchCloudStatus();
-      return { page, rows: history.sort((a, b) => b.occurredAt - a.occurredAt).slice(0, NOTIFICATION_HISTORY_LIMIT) };
-    }
   }
 }
 
@@ -80,7 +67,7 @@ export function Activity(props: ActivityProps) {
   return <ActivitySession key={JSON.stringify([serverUrl, deviceId, deviceToken])} {...props} />;
 }
 
-function ActivitySession({ page, state, nowMs, revision, showInfo, showError, reload }: ActivityProps) {
+function ActivitySession({ page, state, nowMs, revision, showInfo, showError }: ActivityProps) {
   const { connected, lastError, snapshot, wsParseError } = state.daemon;
   const [data, setData] = useState<ActivityData | null>(null);
   const [error, setError] = useState('');
@@ -134,7 +121,6 @@ function ActivitySession({ page, state, nowMs, revision, showInfo, showError, re
     await setDiagnostics(on, 1800);
     showInfo(on ? '診断を開始しました。30分後に自動で停止します。' : '診断を停止しました。');
     refreshPage();
-    await reload();
   });
 
   return (
@@ -196,16 +182,14 @@ function ActivitySession({ page, state, nowMs, revision, showInfo, showError, re
       )}
       <section aria-busy={loading}>
         <div className="activity-line">
-          {page === 'history'
-            ? <span className="muted">過去30日間の最新{NOTIFICATION_HISTORY_LIMIT}件</span>
-            : <h2>{page === 'devices' ? '登録端末' : '診断ログ'}{current && '（' + current.rows.length + '件）'}</h2>}
+          <h2>{page === 'devices' ? '登録端末' : '診断ログ'}{current && '（' + current.rows.length + '件）'}</h2>
           <button disabled={disabled || loading} onClick={refreshPage}>{loading ? '更新中…' : '更新'}</button>
         </div>
         {!connected ? <p className="muted">クラウドに接続すると表示できます。</p>
           : error ? <p className="alert alert-error" role="alert">取得できませんでした。「更新」で再試行してください。{error}</p>
           : !current ? <p className="muted">読み込み中…</p>
           : !current.rows.length ? <p className="muted">{{
-            devices: '登録された端末はありません。', history: '過去30日間の通知はありません。', diagnostics: '診断ログはありません。',
+            devices: '登録された端末はありません。', diagnostics: '診断ログはありません。',
           }[page]}</p>
           : (
             <ul className="activity-list">
@@ -218,7 +202,6 @@ function ActivitySession({ page, state, nowMs, revision, showInfo, showError, re
                       <div className="muted">端末 ID　{device.deviceId}</div>
                       <div className="activity-dates muted">
                         <span>登録　{dateTime.format(device.createdAt)}</span>
-                        <span>最終通信　{device.lastSeenAt == null ? '未通信' : dateTime.format(device.lastSeenAt)}</span>
                       </div>
                     </div>
                     <button className="danger" disabled={disabled} onClick={() => {
@@ -240,16 +223,6 @@ function ActivitySession({ page, state, nowMs, revision, showInfo, showError, re
                     <strong className={log.level === 'error' ? 'activity-error' : ''}>{log.level === 'error' ? 'エラー' : '情報'}</strong>
                     <span className="muted">　{log.category}</span>
                     <div className="activity-body">{log.message}</div>
-                  </div>
-                </li>
-              ))}
-              {current.page === 'history' && current.rows.map(item => (
-                <li className="activity-entry" key={item.id}>
-                  <div className="muted"><time>{dateTime.format(item.occurredAt)}</time><div>{kinds[item.kind]}</div></div>
-                  <div>
-                    <strong>{item.title}</strong>
-                    <div className="activity-body">{item.body}</div>
-                    <div className="muted">配信先　{item.channels.join('、') || 'なし'}</div>
                   </div>
                 </li>
               ))}

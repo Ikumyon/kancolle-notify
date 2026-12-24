@@ -1,5 +1,5 @@
-use crate::cloud::{cloud_request, join_device, SharedState};
-use crate::config::{ensure_asset_dirs, load_config, read_config, remove_runtime, save_config, LocalConfig};
+use crate::cloud::{cloud_request, join_device, Change, SharedState};
+use crate::config::{ensure_asset_dirs, read_config, remove_runtime, save_config, LocalConfig};
 use crate::platform::{
     autostart_status, disable_autostart, disable_custom_appid, enable_autostart,
     enable_custom_appid, is_custom_appid_enabled, open_directory, play_sound_only,
@@ -32,7 +32,7 @@ pub struct LocalAppState {
     pub port: u16,
     pub is_temporary: bool,
     pub shared: SharedState,
-    pub events_tx: broadcast::Sender<String>,
+    pub events_tx: broadcast::Sender<Change>,
     pub reconnect_tx: watch::Sender<u64>,
     pub shutdown_notify: Arc<Notify>,
     pub http_client: Client,
@@ -81,15 +81,56 @@ async fn get_state_handler(
     if let Err(code) = verify_local_request(&state, &headers, None) {
         return code.into_response();
     }
-    let cfg = load_config(&state.base_dir);
-    let st = state.shared.read().await.clone();
-    Json(serde_json::json!({
-        "daemon": st,
-        "config": cfg,
-        "autostart": autostart_status(),
-        "customAppid": is_custom_appid_enabled(),
-    }))
-    .into_response()
+    Json(local_update(&state.shared, None).await).into_response()
+}
+
+async fn reload_config_handler(
+    State(state): State<LocalAppState>,
+    headers: HeaderMap,
+    AxumPath(target): AxumPath<String>,
+) -> impl IntoResponse {
+    if let Err(code) = verify_local_request(&state, &headers, None) {
+        return code.into_response();
+    }
+    match target.as_str() {
+        "config" => {
+            let Ok(_guard) = state.config_lock.try_lock() else {
+                return config_busy();
+            };
+            match read_config(&state.base_dir) {
+                Ok(cfg) => apply_config(&state, cfg, false).await,
+                Err(e) => return config_error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+            }
+        }
+        "appid" => {
+            if state.events_tx.send(Change::AppId).is_err() {
+                is_custom_appid_enabled();
+            }
+        }
+        "autostart" => {
+            let _ = state.events_tx.send(Change::Autostart);
+        }
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
+async fn local_update(shared: &SharedState, change: Option<Change>) -> Value {
+    let mut data = serde_json::json!({});
+    if matches!(change, None | Some(Change::Autostart)) {
+        data["autostart"] = serde_json::json!(autostart_status());
+    }
+    if matches!(change, None | Some(Change::AppId)) {
+        data["customAppid"] = Value::Bool(is_custom_appid_enabled());
+    }
+    let st = shared.read().await;
+    if matches!(change, None | Some(Change::Daemon | Change::Connection)) {
+        data["daemon"] = serde_json::json!(&*st);
+    }
+    if matches!(change, None | Some(Change::Config | Change::Connection)) {
+        data["config"] = serde_json::json!(&st.config);
+    }
+    data
 }
 
 async fn sse_events_handler(
@@ -133,20 +174,29 @@ async fn sse_events_handler(
         is_temporary,
     };
 
-    let stream = futures_util::stream::unfold((rx, guard), |(mut rx, guard)| async move {
-        match rx.recv().await {
-            Ok(ev) => Some((Ok(Event::default().data(ev)), (rx, guard))),
-            Err(_) => None,
-        }
-    });
+    let stream = futures_util::stream::unfold(
+        (rx, guard, state.shared, true),
+        |(mut rx, guard, shared, initial)| async move {
+            let change = if initial { None } else { Some(rx.recv().await.ok()?) };
+            let data = local_update(&shared, change).await;
+            Some((Ok(Event::default().data(data.to_string())), (rx, guard, shared, false)))
+        },
+    );
 
     Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LocalNotifyPatch {
+    muted: Option<bool>,
+    app_window_mode: Option<bool>,
 }
 
 async fn update_config_handler(
     State(state): State<LocalAppState>,
     headers: HeaderMap,
-    Json(mut next_cfg): Json<LocalConfig>,
+    Json(patch): Json<LocalNotifyPatch>,
 ) -> impl IntoResponse {
     if let Err(code) = verify_local_request(&state, &headers, None) {
         return code.into_response();
@@ -154,17 +204,24 @@ async fn update_config_handler(
     let Ok(_guard) = state.config_lock.try_lock() else {
         return config_busy();
     };
-    next_cfg.device_token = next_cfg.device_token.trim().to_owned();
-    if !next_cfg.device_token.is_empty() || !load_config(&state.base_dir).device_token.is_empty() {
-        if let Err(error) = crate::config::validate_device_token(&next_cfg.device_token) {
-            return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": error }))).into_response();
+    let mut next_cfg = match read_config(&state.base_dir) {
+        Ok(cfg) => cfg,
+        Err(e) => return config_error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    };
+    let prev = next_cfg.local_notify.clone();
+    if let Some(muted) = patch.muted {
+        next_cfg.local_notify.muted = muted;
+    }
+    if let Some(mode) = patch.app_window_mode {
+        next_cfg.local_notify.app_window_mode = mode;
+    }
+    if next_cfg.local_notify != prev {
+        if let Err(e) = save_config(&state.base_dir, &next_cfg) {
+            return config_error(StatusCode::INTERNAL_SERVER_ERROR, &e);
         }
     }
-    if let Err(e) = save_config(&state.base_dir, &next_cfg) {
-        return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response();
-    }
-    let _ = state.events_tx.send("config".to_string());
-    Json(next_cfg).into_response()
+    apply_config(&state, next_cfg, false).await;
+    Json(serde_json::json!({"ok":true})).into_response()
 }
 
 async fn proxy_cloud_handler(
@@ -177,7 +234,7 @@ async fn proxy_cloud_handler(
     if let Err(code) = verify_local_request(&state, &headers, None) {
         return code.into_response();
     }
-    let cfg = load_config(&state.base_dir);
+    let cfg = state.shared.read().await.config.clone();
     match cloud_request(&state.http_client, &cfg, method, path, body).await {
         Ok(val) => Json(val).into_response(),
         Err(e) => (StatusCode::BAD_GATEWAY, Json(serde_json::json!({ "error": e }))).into_response(),
@@ -247,7 +304,7 @@ async fn test_local_notify_handler(
             .into_response();
     }
 
-    let cfg = load_config(&state.base_dir);
+    let cfg = state.shared.read().await.config.clone();
     let play_sound = !cfg.local_notify.muted;
     let custom_sound = cfg.local_notify.sounds.get(kind).map(|x| x.as_str());
     let custom_icon = cfg.local_notify.icons.get(kind).map(|x| x.as_str());
@@ -325,15 +382,8 @@ async fn join_handler(
         return config_busy();
     };
     let server_url = body.server_url.trim().trim_end_matches('/');
-    if !reqwest::Url::parse(server_url).is_ok_and(|url| {
-        matches!(url.scheme(), "https" | "http")
-            && url.has_host()
-            && url.username().is_empty()
-            && url.password().is_none()
-            && url.query().is_none()
-            && url.fragment().is_none()
-    }) {
-        return config_error(StatusCode::BAD_REQUEST, "サーバーURLを確認してください。");
+    if let Err(error) = kancolle_protocol::validate_server_url(server_url) {
+        return config_error(StatusCode::BAD_REQUEST, error);
     }
     let name = body.device_name.trim();
     if !(1..=100).contains(&name.encode_utf16().count()) {
@@ -368,12 +418,8 @@ async fn update_connection_handler(
     }
     let server_url = body.server_url.trim().trim_end_matches('/').to_string();
     let device_token = body.device_token.trim().to_string();
-    if !(server_url.starts_with("https://") || server_url.starts_with("http://")) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "serverUrl は http:// または https:// で始まる必要があります" })),
-        )
-            .into_response();
+    if let Err(error) = kancolle_protocol::validate_server_url(&server_url) {
+        return config_error(StatusCode::BAD_REQUEST, error);
     }
     if let Err(error) = crate::config::validate_device_token(&device_token) {
         return (
@@ -390,11 +436,16 @@ async fn update_connection_handler(
         Ok(cfg) => cfg,
         Err(e) => return config_error(StatusCode::INTERNAL_SERVER_ERROR, &e),
     };
+    let previous = cfg.clone();
     cfg.server_url = server_url;
     if let Some(device_id) = body.device_id {
         cfg.device_id = device_id.trim().to_string();
     }
     cfg.device_token = device_token;
+    if cfg == previous {
+        apply_config(&state, cfg, true).await;
+        return Json(serde_json::json!({"ok":true})).into_response();
+    }
     save_and_reconnect(&state, cfg, false).await
 }
 
@@ -412,18 +463,30 @@ async fn save_and_reconnect(
         return config_error(StatusCode::INTERNAL_SERVER_ERROR, &message);
     }
 
-    {
-        let mut st = state.shared.write().await;
+    apply_config(state, cfg, true).await;
+    Json(serde_json::json!({"ok":true})).into_response()
+}
+
+async fn apply_config(state: &LocalAppState, cfg: LocalConfig, retry: bool) {
+    let mut st = state.shared.write().await;
+    let reconnect = st.config.server_url != cfg.server_url
+        || st.config.device_token != cfg.device_token
+        || (retry && !st.connected);
+    if !reconnect && st.config == cfg {
+        return;
+    }
+    st.config = cfg;
+    let change = if reconnect {
         st.connected = false;
         st.last_error = None;
         st.snapshot = None;
         st.ws_parse_error = None;
-    }
-    state.reconnect_tx.send_modify(|v| *v = v.wrapping_add(1));
-    let _ = state.events_tx.send("config".to_string());
-    let _ = state.events_tx.send("state".to_string());
-
-    Json(cfg).into_response()
+        state.reconnect_tx.send_modify(|v| *v = v.wrapping_add(1));
+        Change::Connection
+    } else {
+        Change::Config
+    };
+    let _ = state.events_tx.send(change);
 }
 
 async fn stop_daemon_handler(
@@ -451,6 +514,7 @@ pub fn build_router(state: LocalAppState) -> Router {
         .route("/local/v1/state", get(get_state_handler))
         .route("/local/v1/events", get(sse_events_handler))
         .route("/local/v1/config", patch(update_config_handler))
+        .route("/local/v1/reload/{target}", post(reload_config_handler))
         .route("/local/v1/config/connection", post(update_connection_handler))
         .route("/local/v1/config/join", post(join_handler))
         .route("/local/v1/notify/test-local", post(test_local_notify_handler))
@@ -462,7 +526,7 @@ pub fn build_router(state: LocalAppState) -> Router {
                 if let Err(code) = verify_local_request(&s, &h, None) {
                     return code.into_response();
                 }
-                let cfg = load_config(&s.base_dir);
+                let cfg = s.shared.read().await.config.clone();
                 let custom = cfg.local_notify.sounds.get(&kind).map(|x| x.as_str());
                 match play_sound_only(&s.base_dir, &kind, custom) {
                     Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
@@ -479,7 +543,10 @@ pub fn build_router(state: LocalAppState) -> Router {
                 let enabled = body["enabled"].as_bool().unwrap_or(false);
                 let res = if enabled { enable_autostart() } else { disable_autostart() };
                 match res {
-                    Ok(()) => Json(autostart_status()).into_response(),
+                    Ok(()) => {
+                        let _ = s.events_tx.send(Change::Autostart);
+                        Json(serde_json::json!({"ok":true})).into_response()
+                    }
                     Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response(),
                 }
             }),
@@ -493,15 +560,12 @@ pub fn build_router(state: LocalAppState) -> Router {
                 let enabled = body["enabled"].as_bool().unwrap_or(false);
                 let res = if enabled { enable_custom_appid(&s.base_dir) } else { disable_custom_appid() };
                 match res {
-                    Ok(()) => Json(serde_json::json!({ "enabled": is_custom_appid_enabled() })).into_response(),
+                    Ok(()) => {
+                        let _ = s.events_tx.send(Change::AppId);
+                        Json(serde_json::json!({"ok":true})).into_response()
+                    }
                     Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response(),
                 }
-            }),
-        )
-        .route(
-            "/local/v1/cloud/status",
-            get(|State(s): State<LocalAppState>, h: HeaderMap| async move {
-                proxy_cloud_handler(s, h, Method::GET, "/api/v1/status", None).await
             }),
         )
         .route(

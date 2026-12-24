@@ -4,17 +4,6 @@ import { CentralTimerSchema, TimerKindSchema } from './timer.ts';
 
 const UnixMsSchema = v.pipe(v.number(), v.integer(), v.minValue(0));
 
-export const NOTIFICATION_HISTORY_LIMIT = 10;
-
-export const HistoryEntrySchema = v.object({
-  id: v.pipe(v.string(), v.minLength(1)),
-  kind: TimerKindSchema,
-  title: v.pipe(v.string(), v.maxLength(200)),
-  body: v.pipe(v.string(), v.maxLength(500)),
-  occurredAt: UnixMsSchema,
-  channels: v.array(v.string()),
-});
-export type HistoryEntry = v.InferOutput<typeof HistoryEntrySchema>;
 
 export const DiagnosticsStateSchema = v.object({
   enabled: v.boolean(),
@@ -29,11 +18,12 @@ export const DiagnosticsUpdateRequestSchema = v.object({
 export type DiagnosticsUpdateRequest = v.InferOutput<typeof DiagnosticsUpdateRequestSchema>;
 
 export const StatusSnapshotSchema = v.object({
+  settingsRevision: UnixMsSchema,
+  manualRevision: UnixMsSchema,
   revision: v.pipe(v.number(), v.integer(), v.minValue(0)),
   now: UnixMsSchema,
   settings: SettingsSchema,
   timers: v.array(CentralTimerSchema),
-  history: v.array(HistoryEntrySchema),
   diagnostics: DiagnosticsStateSchema,
 });
 export type StatusSnapshot = v.InferOutput<typeof StatusSnapshotSchema>;
@@ -84,7 +74,6 @@ export const DeviceInfoSchema = v.object({
   deviceId: v.pipe(v.string(), v.minLength(1)),
   deviceName: v.pipe(v.string(), v.minLength(1)),
   createdAt: UnixMsSchema,
-  lastSeenAt: v.nullable(UnixMsSchema),
 });
 export type DeviceInfo = v.InferOutput<typeof DeviceInfoSchema>;
 

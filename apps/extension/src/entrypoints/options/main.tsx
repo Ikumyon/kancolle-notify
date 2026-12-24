@@ -1,11 +1,60 @@
+import { dequal } from 'dequal/lite';
 import React, { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
-import type { Settings } from '@kancolle-notify/contract';
+import { MAX_FATIGUE_TARGET, type Settings, type SettingsPatch } from '@kancolle-notify/contract';
 import type { FdiSettings } from '../../core/types.ts';
 import { formatJstDateTime } from '../../ui/format.ts';
 import { sendBgMessage, useExtensionView } from '../../ui/hooks.ts';
-import '../../ui/styles.css';
+import './options.css';
+
+const sections = [
+  ['recovery', '疲労回復・母港給糧', 'M3 12h4l3-8 4 16 3-8h4'],
+  ['safety', '進発安全機構', 'M12 3 4 6v5q0 7 8 11 8-4 8-11V6z M8 12l3 3 5-6'],
+  ['notifications', '通知設定', 'M5 10a7 7 0 0 1 14 0v4l2 3H3l2-3z M10 20q2 2 4 0'],
+  ['reservations', '手動予約', 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M12 7v5l3 2'],
+  ['connection', 'サーバー接続', 'M3 4h18v6H3z M3 14h18v6H3z M6 7h1 M6 17h1'],
+] as const;
+
+function Navigation() {
+  const [current, setCurrent] = useState('recovery');
+  useEffect(() => {
+    const update = () => {
+      const atBottom = window.scrollY > 0 &&
+        window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 2;
+      let active = 'recovery';
+      for (const [id] of sections) {
+        const section = document.getElementById(id);
+        if (section && section.getBoundingClientRect().top <= 72) active = id;
+      }
+      const target = document.getElementById(location.hash.slice(1));
+      if (atBottom) {
+        active = target && target.getBoundingClientRect().top >= 0 ? target.id : 'connection';
+      }
+      setCurrent(active);
+    };
+    document.getElementById(location.hash.slice(1))?.scrollIntoView();
+    update();
+    window.addEventListener('scroll', update, { passive: true });
+    window.addEventListener('hashchange', update);
+    return () => {
+      window.removeEventListener('scroll', update);
+      window.removeEventListener('hashchange', update);
+    };
+  }, []);
+  return (
+    <nav aria-label="設定項目">
+      {sections.map(([id, label, path]) => (
+        <a key={id} href={'#' + id} aria-current={current === id ? 'location' : undefined}>
+          <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
+            <path d={path} />
+          </svg>
+          {label}
+        </a>
+      ))}
+    </nav>
+  );
+}
 
 type CategoryKey = keyof Settings['categories'];
 type ProviderKey = keyof Settings['providers'];
@@ -57,8 +106,8 @@ function SectionFeedback({ feedback }: { feedback: { text: string; isError: bool
 }
 
 function OptionsApp() {
-  const { snapshot, refresh } = useExtensionView();
-  const initializedRef = useRef(false);
+  const { snapshot } = useExtensionView('settings');
+  const previous = useRef<typeof snapshot>(null);
 
   // 接続設定フォーム
   const [serverUrl, setServerUrl] = useState('');
@@ -67,6 +116,7 @@ function OptionsApp() {
 
   // ローカル回復計算設定フォーム
   const [fatigueTarget, setFatigueTarget] = useState(49);
+  const [nosakiTarget, setNosakiTarget] = useState<number>();
   const [fatiguePresets, setFatiguePresets] = useState('40, 49, 53');
   const [presetList, setPresetList] = useState<number[]>([40, 49, 53]);
   const presetsTimerRef = useRef<number | null>(null);
@@ -82,7 +132,7 @@ function OptionsApp() {
     manualLockedFleets: [],
   });
 
-  // 中央通知設定フォーム
+  // 通知設定フォーム
   const [offsetSec, setOffsetSec] = useState('0');
   const [hideBuildName, setHideBuildName] = useState(true);
   const [providers, setProviders] = useState<Settings['providers']>({
@@ -120,6 +170,7 @@ function OptionsApp() {
 
   function syncCalculationForm(calc: Settings['calculation']) {
     setFatigueTarget(calc.fatigueTarget);
+    setNosakiTarget(calc.nosakiTarget);
     setPresetList(calc.fatiguePresets);
     setFatiguePresets(calc.fatiguePresets.join(', '));
     lastSavedPresetsRef.current = calc.fatiguePresets.join(',');
@@ -127,12 +178,14 @@ function OptionsApp() {
 
   // snapshot 更新のたびに編集中フォームがリセットされないよう初回のみ初期化
   useEffect(() => {
-    if (!snapshot || initializedRef.current) return;
-    initializedRef.current = true;
-    setServerUrl(snapshot.serverUrl);
-    syncCalculationForm(snapshot.cloudSettings.calculation);
-    setFdiForm(snapshot.fdiSettings);
-    syncNotificationForm(snapshot.cloudSettings);
+    if (!snapshot) return;
+    if (previous.current?.serverUrl !== snapshot.serverUrl) setServerUrl(snapshot.serverUrl);
+    if (!dequal(previous.current?.cloudSettings, snapshot.cloudSettings)) {
+      syncCalculationForm(snapshot.cloudSettings.calculation);
+      syncNotificationForm(snapshot.cloudSettings);
+    }
+    if (!dequal(previous.current?.fdiSettings, snapshot.fdiSettings)) setFdiForm(snapshot.fdiSettings);
+    previous.current = snapshot;
   }, [snapshot]);
 
   useEffect(() => {
@@ -142,11 +195,6 @@ function OptionsApp() {
     };
   }, []);
 
-  useEffect(() => {
-    if (location.hash === '#reservations') {
-      document.getElementById('reservations')?.scrollIntoView();
-    }
-  }, [snapshot !== null]);
 
   if (!snapshot) {
     return <div className="page">読み込み中...</div>;
@@ -161,14 +209,7 @@ function OptionsApp() {
         deviceToken,
       });
       if (!res.ok) throw new Error(res.error ?? '接続設定の保存に失敗しました');
-      const settingsRes = await sendBgMessage<{ ok: boolean; data?: Settings }>({
-        type: 'refresh-cloud-settings',
-      });
-      if (settingsRes.ok && settingsRes.data) {
-        syncNotificationForm(settingsRes.data);
-        syncCalculationForm(settingsRes.data.calculation);
-      }
-      refresh();
+      setDeviceToken('');
     }, '接続設定を保存しました');
   }
 
@@ -192,7 +233,7 @@ function OptionsApp() {
   }
 
   async function saveCalculationPatch(
-    patch: { fatigueTarget?: number; fatiguePresets?: number[] },
+    patch: NonNullable<SettingsPatch['calculation']>,
     successMessage: string,
   ) {
     await calcOp.run(async () => {
@@ -204,7 +245,7 @@ function OptionsApp() {
       if (res.data) {
         syncCalculationForm(res.data.calculation);
       }
-      refresh();
+
     }, successMessage);
   }
 
@@ -223,7 +264,7 @@ function OptionsApp() {
       const parsedPresets: number[] = [];
       for (const part of rawParts) {
         const n = Number(part);
-        if (!Number.isInteger(n) || n < 0 || n > 54) return;
+        if (!Number.isInteger(n) || n < 0 || n > MAX_FATIGUE_TARGET) return;
         if (!parsedPresets.includes(n)) parsedPresets.push(n);
       }
       const key = parsedPresets.join(',');
@@ -235,7 +276,11 @@ function OptionsApp() {
       setPresetList(parsedPresets);
       setFatigueTarget(nextTarget);
       void saveCalculationPatch(
-        { fatiguePresets: parsedPresets, fatigueTarget: nextTarget },
+        {
+          fatiguePresets: parsedPresets,
+          fatigueTarget: nextTarget,
+          ...(nosakiTarget !== undefined && !parsedPresets.includes(nosakiTarget) ? { nosakiTarget: null } : {}),
+        },
         '目標候補を保存しました',
       );
     }, 500);
@@ -253,31 +298,12 @@ function OptionsApp() {
     await fdiOp.run(async () => {
       const res = await sendBgMessage({ type: 'fdi-settings', patch });
       if (!res.ok) throw new Error(res.error ?? 'FDI設定の保存に失敗しました');
-      refresh();
+
     }, 'FDI設定を保存しました');
   }
 
-  async function handleRefreshCloudSettings() {
-    await notifOp.run(async () => {
-      const res = await sendBgMessage<{ ok: boolean; error?: string; data?: Settings }>({
-        type: 'refresh-cloud-settings',
-      });
-      if (!res.ok || !res.data) throw new Error(res.error ?? '中央設定の再取得に失敗しました');
-      syncNotificationForm(res.data);
-      syncCalculationForm(res.data.calculation);
-      refresh();
-    }, '中央サーバーから通知設定を再取得しました');
-  }
-
   async function saveNotificationPatch(
-    patch: Parameters<typeof sendBgMessage>[0] extends never
-      ? never
-      : {
-          offsetSec?: number;
-          hideBuildName?: boolean;
-          providers?: Settings['providers'];
-          categories?: Settings['categories'];
-        },
+    patch: SettingsPatch,
     successMessage: string,
   ) {
     await notifOp.run(async () => {
@@ -287,7 +313,7 @@ function OptionsApp() {
       });
       if (!res.ok) throw new Error(res.error ?? '通知設定の保存に失敗しました');
       if (res.data) syncNotificationForm(res.data);
-      refresh();
+
     }, successMessage);
   }
 
@@ -361,352 +387,356 @@ function OptionsApp() {
       pendingManualRef.current = null;
       setManualName('');
       if (manualMode === 'absolute') setManualAbsolute('');
-      refresh();
+
     }, '手動予約を作成しました');
   }
 
   return (
-    <div className="page" style={{ maxWidth: 820, margin: '0 auto' }}>
-      <header className="between">
-        <h2 style={{ margin: 0 }}>艦これ 終了予定通知 設定</h2>
-        <nav className="row" aria-label="関連画面">
-          <a href="devtools-panel.html" target="_blank" rel="noreferrer">
-            観測・送信パネル
-          </a>
-          <a href="#reservations">手動予約</a>
-        </nav>
+    <div className="settings">
+      <header>
+        <div className="brand">
+          <img src="/icons/icon-48.png" width="32" height="32" alt="" />
+          艦これ通知
+        </div>
+        <span className={snapshot.connected ? 'online' : 'offline'}>
+          {snapshot.connected ? '接続設定済み' : '未接続'}
+        </span>
+        <a href="devtools-panel.html" target="_blank" rel="noreferrer">観測・送信パネル ↗</a>
       </header>
-
-      <section className="card">
-        <h3 style={{ marginTop: 0 }}>中央サーバー接続</h3>
-        <form onSubmit={(e) => void handleSaveConnection(e)}>
-          <fieldset className="options-fieldset" disabled={connOp.busy}>
-            <div className="row">
-              <input
-                style={{ flex: 1, minWidth: 220 }}
-                type="url"
-                required
-                placeholder="https://kancolle-notify.example.workers.dev"
-                value={serverUrl}
-                onChange={(e) => setServerUrl(e.target.value)}
-              />
-              <input
-                style={{ flex: 1, minWidth: 180 }}
-                type="password"
-                required
-                minLength={32}
-                maxLength={200}
-                autoComplete="off"
-                placeholder="デバイストークン"
-                value={deviceToken}
-                onChange={(e) => setDeviceToken(e.target.value)}
-              />
-              <button type="submit" className="active">
-                {connOp.busy ? '処理中...' : '保存して接続'}
-              </button>
+      <div className="layout">
+        <aside>
+          <h1>設定</h1>
+          <Navigation />
+          {!snapshot.connected && <a className="connect" href="#connection">サーバーを設定する</a>}
+        </aside>
+        <main>
+          <section id="recovery">
+            <h2>疲労回復・母港給糧</h2>
+            <p>{snapshot.connected ? '目標Condを変更すると自動で保存します。' : '未接続の間は、この端末に保存します。'}</p>
+            <div className="setting">
+              <div><strong>通常の目標Cond</strong><small>艦隊ごとの指定がない場合に使います。</small></div>
+              <div className="presets" role="group" aria-label="通常の目標Cond">
+                {presetList.map((preset) => (
+                  <button key={preset} type="button" disabled={calcOp.busy}
+                    aria-pressed={fatigueTarget === preset}
+                    onClick={() => handleSelectFatigueTarget(preset)}>
+                    {preset}
+                  </button>
+                ))}
+              </div>
             </div>
-            <div className="row">
-              <button
-                type="button"
-                disabled={!snapshot.connected || connOp.busy}
-                onClick={() => void handleNotifyTest()}
-              >
-                通知テスト送信
-              </button>
-              <button
-                type="button"
-                disabled={!snapshot.connected || connOp.busy}
-                onClick={() => void handleCreateInvite()}
-              >
-                招待コードを発行
-              </button>
-              {inviteInfo && (
-                <span className="badge badge-ok">
-                  招待コード: {inviteInfo.code}（期限: {formatJstDateTime(inviteInfo.expiresAt)}）
-                </span>
-              )}
+            <div className="setting">
+              <span><strong>野埼配置時の目標Cond</strong>
+                <small>野埼・野埼改を旗艦か2番艦に置くと適用し、<br />外すと元の目標に戻ります。</small>
+              </span>
+              <div className="presets" role="group" aria-label="野埼配置時の目標Cond">
+                {presetList.map((preset) => (
+                  <button key={preset} type="button" disabled={calcOp.busy}
+                    aria-pressed={preset === (nosakiTarget ?? fatigueTarget)}
+                    onClick={() => void saveCalculationPatch(
+                      { nosakiTarget: preset }, '野埼の標準目標を保存しました',
+                    )}>
+                    {preset}
+                  </button>
+                ))}
+              </div>
             </div>
-          </fieldset>
-        </form>
-        <SectionFeedback feedback={connOp.feedback} />
-      </section>
-
-      <section className="card">
-        <div className="between" style={{ marginBottom: 8 }}>
-          <h3 style={{ margin: 0 }}>回復計算設定</h3>
-          {!snapshot.connected && <span className="badge badge-warn">未接続（ローカルのみ）</span>}
-        </div>
-        <div className="options-fieldset">
-          <div className="row">
-            <span className="muted" style={{ fontWeight: 600 }}>
-              目標 cond（選択中）:
-            </span>
-            <div className="row">
-              {presetList.map((preset) => (
-                <button
-                  key={preset}
-                  type="button"
-                  className={fatigueTarget === preset ? 'active' : ''}
-                  onClick={() => handleSelectFatigueTarget(preset)}
-                >
-                  {preset}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div className="row">
-            <label>
-              目標候補（カンマ区切り・最大12件）:
-              <input
-                value={fatiguePresets}
-                onChange={(e) => handlePresetsChange(e.target.value)}
-                style={{ width: 200, marginLeft: 6 }}
-              />
+            <label className="setting">
+              <span><strong>ポップアップの目標候補</strong>
+                <small>0～54の整数をカンマ区切りで最大12件。0で通知を停止します。</small>
+              </span>
+              <input value={fatiguePresets} onChange={(e) => handlePresetsChange(e.target.value)} />
             </label>
-          </div>
-        </div>
-        <SectionFeedback feedback={calcOp.feedback} />
-      </section>
+            <SectionFeedback feedback={calcOp.feedback} />
+          </section>
 
-      <section className="card">
-        <h3 style={{ marginTop: 0 }}>FDI（進発安全機構）</h3>
-        <div className="options-fieldset">
-          <div className="row">
-            <label className="row">
-              <input
-                type="checkbox"
-                checked={fdiForm.enabled}
-                onChange={(e) => void handleFdiToggle({ enabled: e.target.checked })}
-              />
-              FDI インターロックを有効にする
-            </label>
-            <label className="row">
-              <input
-                type="checkbox"
-                checked={fdiForm.guardAnchorageRepair}
-                onChange={(e) =>
-                  void handleFdiToggle({ guardAnchorageRepair: e.target.checked })
-                }
-              />
-              泊地修理中の艦隊を保護する
-            </label>
-            <label className="row">
-              <input
-                type="checkbox"
-                checked={fdiForm.guardFatigue}
-                onChange={(e) => void handleFdiToggle({ guardFatigue: e.target.checked })}
-              />
-              疲労抜き中の艦隊を保護する
-            </label>
-          </div>
-        </div>
-        <SectionFeedback feedback={fdiOp.feedback} />
-      </section>
-
-      <section className="card">
-        <div className="between" style={{ marginBottom: 8 }}>
-          <h3 style={{ margin: 0 }}>中央通知設定</h3>
-          <button
-            type="button"
-            disabled={!snapshot.connected || notifOp.busy}
-            onClick={() => void handleRefreshCloudSettings()}
-          >
-            中央から再取得
-          </button>
-        </div>
-        <fieldset className="options-fieldset" disabled={!snapshot.connected}>
-          <div className="row">
-            <label>
-              通知オフセット（秒）:
-              <input
-                type="number"
-                min={-3600}
-                max={3600}
-                value={offsetSec}
-                onChange={(e) => handleOffsetChange(e.target.value)}
-                style={{ width: 92, marginLeft: 6 }}
-              />
-            </label>
-            <label className="row">
-              <input
-                type="checkbox"
-                checked={hideBuildName}
-                onChange={(e) => {
-                  const checked = e.target.checked;
-                  setHideBuildName(checked);
-                  void saveNotificationPatch({ hideBuildName: checked }, '建造艦名マスクを保存しました');
-                }}
-              />
-              建造艦名を隠す
-            </label>
-          </div>
-
-          <div className="options-group">
-            <span className="muted" style={{ fontWeight: 600 }}>
-              通知先:
-            </span>
-            <div className="row">
-              {PROVIDER_ITEMS.map(({ key, label }) => (
-                <label key={key} className="row">
-                  <input
-                    type="checkbox"
-                    checked={providers[key]}
-                    onChange={(e) => {
-                      const next = { ...providers, [key]: e.target.checked };
-                      setProviders(next);
-                      void saveNotificationPatch(
-                        { providers: next },
-                        `${label} 通知設定を保存しました`,
-                      );
-                    }}
-                  />
-                  {label}
-                </label>
-              ))}
-            </div>
-          </div>
-
-          <div className="options-group">
-            <span className="muted" style={{ fontWeight: 600 }}>
-              通知カテゴリ:
-            </span>
-            <div className="row">
-              {CATEGORY_ITEMS.map(({ key, label }) => (
-                <label key={key} className="row">
-                  <input
-                    type="checkbox"
-                    checked={categories[key]}
-                    onChange={(e) => {
-                      const next = { ...categories, [key]: e.target.checked };
-                      setCategories(next);
-                      void saveNotificationPatch(
-                        { categories: next },
-                        `${label} の通知設定を保存しました`,
-                      );
-                    }}
-                  />
-                  {label}
-                </label>
-              ))}
-            </div>
-          </div>
-        </fieldset>
-        {!snapshot.connected && (
-          <div className="muted" style={{ marginTop: 6 }}>
-            中央サーバーへ接続すると通知設定を変更できます。
-          </div>
-        )}
-        <SectionFeedback feedback={notifOp.feedback} />
-      </section>
-
-      <section id="reservations" className="card">
-        <div className="between" style={{ marginBottom: 8 }}>
-          <h3 style={{ margin: 0 }}>手動予約</h3>
-          <button
-            type="button"
-            disabled={!snapshot.connected || manualOp.busy}
-            onClick={() =>
-              void manualOp.run(async () => {
-                const res = await sendBgMessage({ type: 'manual-list' });
-                if (!res.ok) throw new Error(res.error ?? '一覧の取得に失敗しました');
-                refresh();
-              }, '予約一覧を更新しました')
-            }
-          >
-            一覧を更新
-          </button>
-        </div>
-
-        <form onSubmit={(e) => void handleCreateManual(e)}>
-          <fieldset className="options-fieldset" disabled={!snapshot.connected || manualOp.busy}>
-            <div className="row">
-              <input
-                placeholder="予約名（最大80文字）"
-                maxLength={80}
-                required
-                value={manualName}
-                onChange={(e) => setManualName(e.target.value)}
-                style={{ flex: 1, minWidth: 200 }}
-              />
-              <select
-                value={manualMode}
-                onChange={(e) =>
-                  setManualMode(e.target.value === 'absolute' ? 'absolute' : 'minutes')
-                }
-              >
-                <option value="minutes">何分後</option>
-                <option value="absolute">日時指定（JST）</option>
-              </select>
-              {manualMode === 'minutes' ? (
+          <section id="safety">
+            <h2>進発安全機構（FDI）</h2>
+            <div className="options-fieldset">
+              <div className="row">
                 <label className="row">
+                  <input
+                    type="checkbox"
+                    checked={fdiForm.enabled}
+                    onChange={(e) => void handleFdiToggle({ enabled: e.target.checked })}
+                  />
+                  進発ロックを有効にする
+                </label>
+                <label className="row">
+                  <input
+                    type="checkbox"
+                    checked={fdiForm.guardAnchorageRepair}
+                    onChange={(e) =>
+                      void handleFdiToggle({ guardAnchorageRepair: e.target.checked })
+                    }
+                  />
+                  泊地修理中の艦隊を保護する
+                </label>
+                <label className="row">
+                  <input
+                    type="checkbox"
+                    checked={fdiForm.guardFatigue}
+                    onChange={(e) => void handleFdiToggle({ guardFatigue: e.target.checked })}
+                  />
+                  疲労抜き中の艦隊を保護する
+                </label>
+              </div>
+            </div>
+            <SectionFeedback feedback={fdiOp.feedback} />
+          </section>
+
+          <section id="notifications">
+            <div className="between">
+              <h2>通知設定</h2>
+              {snapshot.connected && <small>{snapshot.initialized ? '前回同期時の設定' : 'サーバー未確認'}</small>}
+            </div>
+            <fieldset className="options-fieldset" disabled={!snapshot.connected}>
+              <div className="row">
+                <label>
+                  <span>通知オフセット（秒）<small>遠征・入渠のみ。−300で5分前に通知します。</small></span>
                   <input
                     type="number"
-                    min={1}
-                    max={525600}
-                    required
-                    value={manualMinutes}
-                    onChange={(e) => setManualMinutes(e.target.value)}
-                    style={{ width: 90 }}
+                    min={-3600}
+                    max={3600}
+                    value={offsetSec}
+                    onChange={(e) => handleOffsetChange(e.target.value)}
+                    aria-label="通知オフセット（秒）"
                   />
-                  <span>分後</span>
                 </label>
-              ) : (
                 <label className="row">
                   <input
-                    type="datetime-local"
-                    step={1}
-                    required
-                    value={manualAbsolute}
-                    onChange={(e) => setManualAbsolute(e.target.value)}
+                    type="checkbox"
+                    checked={hideBuildName}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setHideBuildName(checked);
+                      void saveNotificationPatch({ hideBuildName: checked }, '建造艦名マスクを保存しました');
+                    }}
                   />
-                  <span className="muted">JST</span>
+                  建造艦名を隠す
                 </label>
-              )}
-              <button type="submit" className="active" disabled={!manualName.trim()}>
-                {manualOp.busy ? '作成中...' : '予約作成'}
+              </div>
+
+              <div className="options-group">
+                <span className="group-label">
+                  通知先
+                </span>
+                <div className="row">
+                  {PROVIDER_ITEMS.map(({ key, label }) => (
+                    <label key={key} className="row">
+                      <input
+                        type="checkbox"
+                        checked={providers[key]}
+                        onChange={(e) => {
+                          const next = { ...providers, [key]: e.target.checked };
+                          setProviders(next);
+                          void saveNotificationPatch(
+                            { providers: { [key]: next[key] } },
+                            `${label} 通知設定を保存しました`,
+                          );
+                        }}
+                      />
+                      {label}
+                    </label>
+                  ))}
+                </div>
+              </div>
+
+              <div className="options-group">
+                <span className="group-label">
+                  通知カテゴリ
+                </span>
+                <div className="row">
+                  {CATEGORY_ITEMS.map(({ key, label }) => (
+                    <label key={key} className="row">
+                      <input
+                        type="checkbox"
+                        checked={categories[key]}
+                        onChange={(e) => {
+                          const next = { ...categories, [key]: e.target.checked };
+                          setCategories(next);
+                          void saveNotificationPatch(
+                            { categories: { [key]: next[key] } },
+                            `${label} の通知設定を保存しました`,
+                          );
+                        }}
+                      />
+                      {label}
+                    </label>
+                  ))}
+                </div>
+              </div>
+            </fieldset>
+            {!snapshot.connected && (
+              <div className="muted" style={{ marginTop: 6 }}>
+                中央サーバーへ接続すると通知設定を変更できます。
+              </div>
+            )}
+            <SectionFeedback feedback={notifOp.feedback} />
+          </section>
+
+          <section id="reservations">
+            <div className="between">
+              <h2>手動予約</h2>
+              <button
+                type="button"
+                disabled={!snapshot.connected || manualOp.busy}
+                onClick={() =>
+                  void manualOp.run(async () => {
+                    const res = await sendBgMessage({ type: 'manual-list' });
+                    if (!res.ok) throw new Error(res.error ?? '一覧の取得に失敗しました');
+
+                  }, '予約一覧を更新しました')
+                }
+              >
+                一覧を更新
               </button>
             </div>
-          </fieldset>
-        </form>
 
-        <SectionFeedback feedback={manualOp.feedback} />
-
-        <div style={{ marginTop: 8 }}>
-          {snapshot.manualTimers.length === 0 ? (
-            <div className="muted">手動予約はありません</div>
-          ) : (
-            snapshot.manualTimers.map((m) => (
-              <div
-                key={m.id}
-                className="between"
-                style={{ padding: '5px 0', borderTop: '1px solid var(--border)' }}
-              >
-                <span>
-                  {m.name} ({m.state}) {m.endAt ? formatJstDateTime(m.endAt) : ''}
-                </span>
-                {m.state === 'active' && (
-                  <button
-                    type="button"
-                    disabled={!snapshot.connected || manualOp.busy}
-                    onClick={() =>
-                      void manualOp.run(async () => {
-                        const res = await sendBgMessage({
-                          type: 'manual-cancel',
-                          id: m.id.replace(/^manual:/, ''),
-                        });
-                        if (!res.ok) throw new Error(res.error ?? '取消に失敗しました');
-                        refresh();
-                      }, '予約を取り消しました')
+            <form onSubmit={(e) => void handleCreateManual(e)}>
+              <fieldset className="options-fieldset" disabled={!snapshot.connected || manualOp.busy}>
+                <div className="row">
+                  <input
+                    aria-label="予約名" placeholder="予約名（最大80文字）"
+                    maxLength={80}
+                    required
+                    value={manualName}
+                    onChange={(e) => setManualName(e.target.value)}
+                    style={{ flex: 1, minWidth: 200 }}
+                  />
+                  <select
+                    aria-label="予約方法" value={manualMode}
+                    onChange={(e) =>
+                      setManualMode(e.target.value === 'absolute' ? 'absolute' : 'minutes')
                     }
                   >
-                    取消
+                    <option value="minutes">何分後</option>
+                    <option value="absolute">日時指定（JST）</option>
+                  </select>
+                  {manualMode === 'minutes' ? (
+                    <label className="row">
+                      <input
+                        type="number"
+                        min={1}
+                        max={525600}
+                        required
+                        value={manualMinutes}
+                        onChange={(e) => setManualMinutes(e.target.value)}
+                        style={{ width: 90 }}
+                      />
+                      <span>分後</span>
+                    </label>
+                  ) : (
+                    <label className="row">
+                      <input
+                        type="datetime-local"
+                        step={1}
+                        required
+                        value={manualAbsolute}
+                        onChange={(e) => setManualAbsolute(e.target.value)}
+                      />
+                      <span className="muted">JST</span>
+                    </label>
+                  )}
+                  <button type="submit" className="active" disabled={!manualName.trim()}>
+                    {manualOp.busy ? '作成中...' : '予約作成'}
                   </button>
-                )}
-              </div>
-            ))
-          )}
-        </div>
-      </section>
+                </div>
+              </fieldset>
+            </form>
+
+            <SectionFeedback feedback={manualOp.feedback} />
+
+            <div style={{ marginTop: 8 }}>
+              {snapshot.manualTimers.length === 0 ? (
+                <div className="muted">手動予約はありません</div>
+              ) : (
+                snapshot.manualTimers.map((m) => (
+                  <div
+                    key={m.id}
+                    className="between"
+                    style={{ padding: '5px 0', borderTop: '1px solid var(--border)' }}
+                  >
+                    <span>
+                      {m.name} <small>{m.endAt ? formatJstDateTime(m.endAt) : ''}　{m.state === 'active' ? '予約中' : m.state === 'cancelled' ? '取消済み' : '終了'}</small>
+                    </span>
+                    {m.state === 'active' && (
+                      <button
+                        type="button"
+                        disabled={!snapshot.connected || manualOp.busy}
+                        onClick={() =>
+                          void manualOp.run(async () => {
+                            const res = await sendBgMessage({
+                              type: 'manual-cancel',
+                              id: m.id,
+                            });
+                            if (!res.ok) throw new Error(res.error ?? '取消に失敗しました');
+                          }, '予約を取り消しました')
+                        }
+                      >
+                        取消
+                      </button>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+          </section>
+
+          <section id="connection">
+            <h2>サーバー接続</h2>
+            <form onSubmit={(e) => void handleSaveConnection(e)}>
+              <fieldset className="options-fieldset" disabled={connOp.busy}>
+                <div className="connection-fields">
+                  <label>サーバーURL<input
+                    type="url"
+                    required
+                    placeholder="https://kancolle-notify.example.workers.dev"
+                    value={serverUrl}
+                    onChange={(e) => setServerUrl(e.target.value)}
+                  /></label>
+                  <label>デバイストークン<input
+                    type="password"
+                    required
+                    minLength={32}
+                    maxLength={200}
+                    autoComplete="off"
+                    placeholder="デバイストークン"
+                    value={deviceToken}
+                    onChange={(e) => setDeviceToken(e.target.value)}
+                  /></label>
+                  <button type="submit" className="active">
+                    {connOp.busy ? '処理中...' : '保存して接続'}
+                  </button>
+                </div>
+                <div className="row">
+                  <button
+                    type="button"
+                    disabled={!snapshot.connected || connOp.busy}
+                    onClick={() => void handleNotifyTest()}
+                  >
+                    通知テスト送信
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!snapshot.connected || connOp.busy}
+                    onClick={() => void handleCreateInvite()}
+                  >
+                    招待コードを発行
+                  </button>
+                  {inviteInfo && (
+                    <span className="badge badge-ok">
+                      招待コード　 {inviteInfo.code}（期限: {formatJstDateTime(inviteInfo.expiresAt)}）
+                    </span>
+                  )}
+                </div>
+              </fieldset>
+            </form>
+            {snapshot.syncError && <p role="alert">{snapshot.syncError}</p>}
+            <SectionFeedback feedback={connOp.feedback} />
+          </section>
+        </main>
+      </div>
     </div>
   );
 }

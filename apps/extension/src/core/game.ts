@@ -1,4 +1,5 @@
-import { diagnoseSupplyShip } from './recovery.ts';
+import { hasNosaki, SUPPLY_INTERVAL_MS } from './recovery.ts';
+export { hasNosaki };
 import type {
   DockState,
   FleetState,
@@ -28,6 +29,8 @@ export function createInitialGameState(): GameState {
     anchoragePortKnown: false,
     anchorageStartedAt: null,
     portSupplyAt: {},
+    supplyEstimated: {},
+    nosakiTargets: {},
     lastObservedAt: null,
     lastApi: null,
   };
@@ -50,7 +53,7 @@ function parseShip(raw: unknown, prev: ShipState | undefined, condTime: number |
   const r = raw as Record<string, unknown>;
   const id = asNum(r['api_id'], 0);
   if (id <= 0) return null;
-  const cond = asNum(r['api_cond'], 49);
+  const cond = asNum(r['api_cond'], prev?.cond ?? 49);
   const condAt =
     portReady && prev && prev.cond === cond && prev.condAt !== null
       ? prev.condAt
@@ -62,25 +65,27 @@ function parseShip(raw: unknown, prev: ShipState | undefined, condTime: number |
     maxHp: asNum(r['api_maxhp'], prev?.maxHp ?? 0),
     cond,
     condAt,
-    ndockTime: asNum(r['api_ndock_time'], 0),
-    slots: asNumArray(r['api_slot']),
-    slotEx: asNum(r['api_slot_ex'], 0),
+    ndockTime: asNum(r['api_ndock_time'], prev?.ndockTime ?? 0),
+    slots: Array.isArray(r['api_slot']) ? asNumArray(r['api_slot']) : prev?.slots ?? [],
+    slotEx: asNum(r['api_slot_ex'], prev?.slotEx ?? 0),
     fuel: asNum(r['api_fuel'], prev?.fuel ?? 0),
     bull: asNum(r['api_bull'], prev?.bull ?? 0),
   };
 }
 
-function parseFleet(raw: unknown): FleetState | null {
+function parseFleet(raw: unknown, fleets: GameState['fleets']): FleetState | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
   const id = asNum(r['api_id'], 0);
   if (id <= 0 || id > 4) return null;
   const m = asNumArray(r['api_mission']);
+  const previous = fleets[id];
+  if (m.length < 3 && !previous) return null;
   return {
     id,
-    name: asStr(r['api_name'], `第${id}艦隊`),
-    ships: asNumArray(r['api_ship']).filter((sid) => sid > 0),
-    mission: [m[0] ?? 0, m[1] ?? 0, m[2] ?? 0],
+    name: asStr(r['api_name'], previous?.name ?? `第${id}艦隊`),
+    ships: Array.isArray(r['api_ship']) ? asNumArray(r['api_ship']).filter((sid) => sid > 0) : previous?.ships ?? [],
+    mission: m.length < 3 ? previous!.mission : [m[0]!, m[1]!, m[2]!],
   };
 }
 
@@ -88,7 +93,7 @@ function parseDock(raw: unknown): DockState | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
   const id = asNum(r['api_id'], 0);
-  if (id <= 0 || id > 4) return null;
+  if (id <= 0 || id > 4 || !Number.isInteger(r['api_state'])) return null;
   return {
     id,
     state: asNum(r['api_state'], 0),
@@ -157,6 +162,8 @@ export function applyGameObservation(prev: GameState, obs: ObservedApi): GameSta
     gears: { ...prev.gears },
     awayFleets: { ...prev.awayFleets },
     portSupplyAt: { ...prev.portSupplyAt },
+    supplyEstimated: { ...prev.supplyEstimated },
+    nosakiTargets: { ...prev.nosakiTargets },
     lastObservedAt: obsAt,
     lastApi: obs.api,
   };
@@ -165,7 +172,6 @@ export function applyGameObservation(prev: GameState, obs: ObservedApi): GameSta
 
   if (!obs.responseDate && !api.startsWith('api_start2')) {
     next.portReady = false;
-    next.portSupplyAt = {};
   }
 
   // マスターデータ更新
@@ -242,20 +248,15 @@ export function applyGameObservation(prev: GameState, obs: ObservedApi): GameSta
   }
 
   for (const rawShip of shipList) {
+    if (!rawShip || typeof rawShip !== 'object') continue;
+    const existing = prev.ships[asNum((rawShip as Record<string, unknown>)['api_id'])];
     const parsed = parseShip(
       rawShip,
-      undefined,
-      obs.responseDate ?? obs.observedAt,
-      isPort ? true : prev.portReady,
+      existing,
+      obsAt,
+      isPort || prev.portReady || api === 'api_req_hokyu/charge',
     );
-    if (parsed) {
-      const existing = prev.ships[parsed.id];
-      const condAt =
-        (isPort || prev.portReady) && existing && existing.cond === parsed.cond && existing.condAt !== null
-          ? existing.condAt
-          : obsAt;
-      next.ships[parsed.id] = { ...parsed, condAt };
-    }
+    if (parsed) next.ships[parsed.id] = parsed;
   }
 
   const fleetList: unknown[] = [];
@@ -275,7 +276,7 @@ export function applyGameObservation(prev: GameState, obs: ObservedApi): GameSta
   }
 
   for (const rawFleet of fleetList) {
-    const f = parseFleet(rawFleet);
+    const f = parseFleet(rawFleet, prev.fleets);
     if (f) {
       next.fleets[f.id] = f;
       next.awayFleets[f.id] = f.mission[0] > 0;
@@ -351,6 +352,8 @@ export function applyGameObservation(prev: GameState, obs: ObservedApi): GameSta
     if (g) next.gears[g.id] = g;
   }
 
+  // 通常の編成操作で実際に触れた艦隊だけ給糧時計を再始動する。
+  const changedFleets = new Set<number>();
   // API 別の状態遷移
   if (isPort && shipList.length > 0 && fleetList.length > 0 && ndockList.length > 0) {
     next.anchoragePortKnown = true;
@@ -372,32 +375,6 @@ export function applyGameObservation(prev: GameState, obs: ObservedApi): GameSta
     }
     if (obs.responseDate) {
       next.portReady = true;
-      const inDockIds = new Set<number>();
-      for (const d of Object.values(next.ndocks)) {
-        if (d.state > 0 && d.shipId > 0) {
-          inDockIds.add(d.shipId);
-        }
-      }
-      for (const f of Object.values(next.fleets)) {
-        const fleetShips = f.ships
-          .map((sid) => next.ships[sid])
-          .filter((s): s is ShipState => s !== undefined);
-        const away = Boolean(next.awayFleets[f.id]) || f.mission[0] !== 0;
-        const supply = diagnoseSupplyShip(fleetShips, next, inDockIds, away);
-        if (supply?.valid) {
-          const condChanged = f.ships.some(
-            (sid) =>
-              prev.ships[sid] !== undefined &&
-              next.ships[sid] !== undefined &&
-              prev.ships[sid].cond !== next.ships[sid].cond,
-          );
-          if (!next.portSupplyAt[f.id] || condChanged) {
-            next.portSupplyAt[f.id] = obs.responseDate;
-          }
-        } else {
-          delete next.portSupplyAt[f.id];
-        }
-      }
     }
   } else if (
     api.startsWith('api_req_map/') ||
@@ -412,7 +389,6 @@ export function applyGameObservation(prev: GameState, obs: ObservedApi): GameSta
     api === 'api_req_kousyou/remodel_slot'
   ) {
     next.portReady = false;
-    next.portSupplyAt = {};
     if (api === 'api_req_map/start') {
       const deckId = Number(params['api_deck_id'] ?? 0);
       if (deckId >= 1 && deckId <= 4) {
@@ -449,7 +425,6 @@ export function applyGameObservation(prev: GameState, obs: ObservedApi): GameSta
       }
     }
     next.portReady = false;
-    next.portSupplyAt = {};
   } else if (api === 'api_req_mission/return_instruction') {
     const deckId = Number(params['api_deck_id'] ?? 0);
     const m = asNumArray(data?.['api_mission']);
@@ -457,6 +432,7 @@ export function applyGameObservation(prev: GameState, obs: ObservedApi): GameSta
       const f = next.fleets[deckId];
       if (f) {
         next.fleets[deckId] = { ...f, mission: [m[0] ?? 0, m[1] ?? 0, m[2] ?? 0] };
+        next.awayFleets[deckId] = (m[0] ?? 0) > 0;
       }
     }
   } else if (api === 'api_req_mission/result') {
@@ -469,7 +445,6 @@ export function applyGameObservation(prev: GameState, obs: ObservedApi): GameSta
       }
     }
     next.portReady = false;
-    next.portSupplyAt = {};
   } else if (api === 'api_req_nyukyo/start' || api === 'api_req_nyukyo/speedchange') {
     const ndockId = Number(params['api_ndock_id'] ?? 0);
     const shipId = Number(params['api_ship_id'] ?? 0) || prev.ndocks[ndockId]?.shipId || 0;
@@ -496,7 +471,6 @@ export function applyGameObservation(prev: GameState, obs: ObservedApi): GameSta
       }
     }
     next.portReady = false;
-    next.portSupplyAt = {};
   } else if (api === 'api_req_kousyou/createship' || api === 'api_req_kousyou/createship_speedchange') {
     const kdockId = Number(params['api_kdock_id'] ?? 0);
     const highspeed = params['api_highspeed'] === '1';
@@ -513,7 +487,6 @@ export function applyGameObservation(prev: GameState, obs: ObservedApi): GameSta
     }
   } else if (api === 'api_req_hensei/change') {
     next.portReady = false;
-    next.portSupplyAt = {};
     const deckId = Number(params['api_id'] ?? 0);
     const shipIdx = Number(params['api_ship_idx'] ?? NaN);
     const shipId = Number(params['api_ship_id'] ?? NaN);
@@ -522,7 +495,7 @@ export function applyGameObservation(prev: GameState, obs: ObservedApi): GameSta
       targetFleet &&
       (shipId === -2 || (Number.isInteger(shipIdx) && shipIdx >= 0 && shipIdx < 7))
     ) {
-      const affectedIds = new Set<number>([deckId]);
+      changedFleets.add(deckId);
       if (shipId === -2) {
         next.fleets[deckId] = { ...targetFleet, ships: targetFleet.ships.slice(0, 1) };
       } else if (shipId === -1) {
@@ -538,7 +511,7 @@ export function applyGameObservation(prev: GameState, obs: ObservedApi): GameSta
           const otherId = Number(otherIdStr);
           const foundIdx = otherFleet.ships.indexOf(shipId);
           if (foundIdx < 0) continue;
-          affectedIds.add(otherId);
+          changedFleets.add(otherId);
           if (otherId === deckId) {
             if (oldShipId > 0) {
               ships[foundIdx] = oldShipId;
@@ -563,16 +536,15 @@ export function applyGameObservation(prev: GameState, obs: ObservedApi): GameSta
         }
         next.fleets[deckId] = { ...targetFleet, ships: ships.filter((sid) => sid > 0) };
       }
-      if ([...affectedIds].some((fid) => hasRepairFlagship(next, next.fleets[fid]) === true)) {
+      if ([...changedFleets].some((fid) => hasRepairFlagship(next, next.fleets[fid]) === true)) {
         next.anchorageStartedAt = obsAt;
       }
     }
   } else if (api === 'api_req_hensei/preset_select') {
     next.portReady = false;
-    next.portSupplyAt = {};
     const presetDeckId =
       Number(params['api_deck_id'] ?? 0) ||
-      fleetList.map((raw) => parseFleet(raw)?.id).find((id): id is number => id !== undefined) ||
+      fleetList.map((raw) => parseFleet(raw, prev.fleets)?.id).find((id): id is number => id !== undefined) ||
       0;
     const selectedFleet = next.fleets[presetDeckId];
     if (selectedFleet && selectedFleet.ships.length > 0) {
@@ -593,5 +565,21 @@ export function applyGameObservation(prev: GameState, obs: ObservedApi): GameSta
     }
   }
 
+  // 給糧の可否と目標は予約の条件。時計と一時目標の寿命は配置で決まる。
+  for (const slot of [1, 2, 3, 4]) {
+    if (!hasNosaki(next, slot)) {
+      delete next.portSupplyAt[slot];
+      delete next.supplyEstimated[slot];
+      delete next.nosakiTargets[slot];
+      continue;
+    }
+    const start = next.portSupplyAt[slot];
+    const presetStart = api === 'api_req_hensei/preset_select' && start === undefined;
+    const portStart = isPort && (start === undefined || obsAt - start > SUPPLY_INTERVAL_MS);
+    if (changedFleets.has(slot) || presetStart || portStart) {
+      next.portSupplyAt[slot] = obsAt;
+      next.supplyEstimated[slot] = (isPort && start === undefined) || obs.responseDate === null;
+    }
+  }
   return next;
 }

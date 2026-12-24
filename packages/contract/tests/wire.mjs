@@ -40,6 +40,22 @@ reject('health', health, { empty: { serverHash: '' }, zero: { protocols: { cloud
 
 const settings = c.DEFAULT_SETTINGS;
 const calc = calculation => ({ calculation: { ...settings.calculation, ...calculation } });
+add('settings', 'inheritNosaki', settings);
+for (const nosakiTarget of [0, 54]) {
+  add('settings', 'nosaki' + nosakiTarget, { ...settings, ...calc({ nosakiTarget }) });
+}
+const merged = c.mergeCalculationPatch(settings.calculation, { nosakiTarget: 0 });
+const updated = c.mergeCalculationPatch(merged, { fatigueTarget: 53, fatigueTargets: { 1: 40 } });
+assert.equal(updated.nosakiTarget, 0);
+const reset = c.mergeCalculationPatch(updated, { nosakiTarget: null });
+assert.equal('nosakiTarget' in reset, false);
+assert.equal(reset.fatigueTarget, 53);
+assert.equal(reset.fatigueTargets[1], 40);
+for (const nosakiTarget of [null, 0, 54, -1, 55, 1.5]) {
+  const result = safeParse(c.SettingsPatchSchema, { calculation: { nosakiTarget } });
+  assert.equal(result.success, [null, 0, 54].includes(nosakiTarget));
+  if (result.success) assert.equal(result.output.calculation.nosakiTarget, nosakiTarget);
+}
 for (const offsetSec of [-3600, 3600]) {
   add('settings', String(offsetSec), { ...settings, offsetSec, ...calc({
     fatigueTarget: 54, fatiguePresets: Array(12).fill(0), fatigueTargets: { 1: 0, 2: 54, 3: null, 4: 49 },
@@ -47,6 +63,8 @@ for (const offsetSec of [-3600, 3600]) {
 }
 reject('settings', settings, {
   low: { offsetSec: -3601 }, high: { offsetSec: 3601 }, target: calc({ fatigueTarget: 55 }),
+  nosakiLow: calc({ nosakiTarget: -1 }), nosakiHigh: calc({ nosakiTarget: 55 }),
+  nosakiNull: calc({ nosakiTarget: null }), nosakiFraction: calc({ nosakiTarget: 1.5 }),
   fleet: calc({ fatigueTargets: { 1: null, 2: 55, 3: null, 4: null } }),
   missing: calc({ fatigueTargets: {} }), empty: calc({ fatiguePresets: [] }),
   long: calc({ fatiguePresets: Array(13).fill(1) }), invalid: calc({ fatiguePresets: [55] }),

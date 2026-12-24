@@ -8,7 +8,6 @@ import type {
   LocalConfig,
   Settings,
   SettingsPatch,
-  StatusSnapshot,
 } from '@kancolle-notify/contract';
 
 export interface AutostartStatus {
@@ -62,11 +61,11 @@ export function fetchLocalState(): Promise<LocalStateResponse> {
   return localFetch('/local/v1/state');
 }
 
-export function updateLocalConfig(cfg: LocalConfig): Promise<LocalConfig> {
-  return localFetch('/local/v1/config', { method: 'PATCH', body: JSON.stringify(cfg) });
+export function updateLocalConfig(patch: Partial<Pick<LocalConfig['localNotify'], 'muted' | 'appWindowMode'>>): Promise<{ ok: true }> {
+  return localFetch('/local/v1/config', { method: 'PATCH', body: JSON.stringify(patch) });
 }
 
-export function joinDevice(payload: DeviceJoinRequest & { serverUrl: string }): Promise<LocalConfig> {
+export function joinDevice(payload: DeviceJoinRequest & { serverUrl: string }): Promise<{ ok: true }> {
   return localFetch('/local/v1/config/join', {
     method: 'POST',
     body: JSON.stringify(payload),
@@ -77,7 +76,7 @@ export function updateConnectionConfig(payload: {
   serverUrl: string;
   deviceId?: string;
   deviceToken: string;
-}): Promise<LocalConfig> {
+}): Promise<{ ok: true }> {
   return localFetch('/local/v1/config/connection', {
     method: 'POST',
     body: JSON.stringify(payload),
@@ -106,16 +105,12 @@ export function stopDaemon(): Promise<{ ok: boolean }> {
   return localFetch('/local/v1/daemon/stop', { method: 'POST', body: '{}' });
 }
 
-export function setAutostart(enabled: boolean): Promise<AutostartStatus> {
+export function setAutostart(enabled: boolean): Promise<{ ok: true }> {
   return localFetch('/local/v1/os/autostart', { method: 'POST', body: JSON.stringify({ enabled }) });
 }
 
-export function setCustomAppid(enabled: boolean): Promise<{ enabled: boolean }> {
+export function setCustomAppid(enabled: boolean): Promise<{ ok: true }> {
   return localFetch('/local/v1/os/appid', { method: 'POST', body: JSON.stringify({ enabled }) });
-}
-
-export function fetchCloudStatus(): Promise<StatusSnapshot> {
-  return localFetch('/local/v1/cloud/status');
 }
 
 export function patchCloudSettings(patch: SettingsPatch): Promise<Settings> {

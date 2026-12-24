@@ -7,7 +7,6 @@ import { Timers, clock } from './Timers.tsx';
 
 const screens = {
   timers: 'タイマー',
-  history: '通知履歴',
   cloud: 'クラウド通知',
   local: '通知音・OS設定',
   connection: '接続設定',
@@ -16,7 +15,7 @@ const screens = {
 };
 type Page = keyof typeof screens;
 const groups: { label: string; pages: Page[] }[] = [
-  { label: '', pages: ['timers', 'history'] },
+  { label: '', pages: ['timers'] },
   { label: '設定', pages: ['cloud', 'local', 'connection'] },
   { label: '管理', pages: ['devices', 'diagnostics'] },
 ];
@@ -52,21 +51,20 @@ export function App() {
   useEffect(() => {
     if (stopped) return;
     const tick = window.setInterval(() => setNow(Date.now()), 1000);
-    void reload();
     const events = new EventSource('/local/v1/events?token=' + encodeURIComponent(getLocalToken()));
-    events.onopen = () => { void reload(); };
     events.onerror = () => setOffline(true);
     events.onmessage = ({ data }) => {
-      void reload();
-      if (data === 'snapshot' || data === 'notification' || data === 'diagnostics') {
-        setRevision(n => n + 1);
-      }
+      // SSE の先頭は全体、以降は変更のあった部分のみ。
+      ++request.current;
+      const change = JSON.parse(data) as Partial<LocalStateResponse>;
+      setState(previous => previous ? { ...previous, ...change } : change as LocalStateResponse);
+      setOffline(false);
     };
     return () => {
       window.clearInterval(tick);
       events.close();
     };
-  }, [reload, stopped]);
+  }, [stopped]);
 
   function navigate(next: Page) {
     setPage(next);
@@ -77,7 +75,7 @@ export function App() {
   }
   const connected = !offline && state?.daemon.connected;
   const status = offline ? 'デーモン未接続' : !state ? '読み込み中' : connected ? 'クラウド接続中' : 'クラウド未接続';
-  const callbacks = { reload, showError, showInfo };
+  const callbacks = { showError, showInfo };
   if (stopped) return <main className="stopped">
     <div className="brand">艦これ通知</div>
     <h1>デーモンに停止を要求しました</h1>
@@ -142,7 +140,7 @@ export function App() {
         </div>
         {(page === 'local' || page === 'cloud') &&
           <Preferences page={page} state={state} {...callbacks} onStop={() => setStopped(true)} />}
-        <Activity page={page === 'devices' || page === 'diagnostics' || page === 'history' ? page : null}
+        <Activity page={page === 'devices' || page === 'diagnostics' ? page : null}
           state={state} nowMs={now} revision={revision} {...callbacks} />
       </>}
     </main>
