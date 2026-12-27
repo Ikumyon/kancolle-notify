@@ -1,5 +1,7 @@
 import type { ComputedTimersBundle, FdiAlert, FdiEvaluation, FdiScreen, FdiSettings, GameState } from './types.ts';
 
+export const HEAVY_DAMAGE_REASON = '大破艦あり';
+
 export const DEFAULT_FDI_SETTINGS: FdiSettings = {
   enabled: true,
   guardAnchorageRepair: true,
@@ -79,7 +81,7 @@ export function evaluateFdi(
         return s !== undefined && s.nowHp > 0 && s.maxHp > 0 && s.nowHp * 4 <= s.maxHp && !inDockIds.has(s.id);
       });
       if (hasHeavyDamage) {
-        reasons.push('大破艦あり');
+        reasons.push(HEAVY_DAMAGE_REASON);
       }
     }
 

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { createRoot } from 'react-dom/client';
+import { HEAVY_DAMAGE_REASON } from '../core/fdi.ts';
 import type { FdiEvaluation } from '../core/types.ts';
 import type { FdiReadResponse } from '../messaging/protocol.ts';
 
@@ -16,57 +17,67 @@ const OVERLAY_CSS = `
   position: fixed;
   z-index: 2147483640;
   display: grid;
+  grid-template-rows: minmax(0, 1fr);
   align-items: end;
   justify-items: end;
   pointer-events: auto;
 }
 .kn-fdi-card {
   width: min(240px, 100%);
-  padding: 8px 10px;
-  display: grid;
-  gap: 6px;
-  border-radius: 12px;
-  background: linear-gradient(150deg, rgba(28, 37, 54, 0.92), rgba(14, 20, 33, 0.94));
-  border: 1px solid rgba(239, 68, 68, 0.68);
-  color: #f4f7fc;
-  font-size: 12px;
-  backdrop-filter: blur(3px);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.52), inset 0 1px rgba(255, 255, 255, 0.08);
+  padding: 14px;
+  border-radius: 13px;
+  background: #20242a;
+  color: #f6f8fa;
+  font-size: 13px;
+  line-height: 22px;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 10px 24px -9px #16283955, 0 2px 5px #16283920;
   transform-origin: bottom right;
 }
-.kn-fdi-title {
-  font-weight: 700;
-  font-size: 12px;
-  color: #fca5a5;
-  line-height: 1.3;
-}
-.kn-fdi-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  display: grid;
-  gap: 4px;
-  max-height: 110px;
-  overflow-y: auto;
-}
-.kn-fdi-reason {
+.kn-fdi-title, .kn-fdi-danger {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin: 0;
-  padding: 4px 7px;
-  background: rgba(248, 250, 255, 0.07);
-  border: 1px solid rgba(248, 250, 255, 0.1);
-  border-radius: 8px;
-  font-size: 11.5px;
-  line-height: 1.35;
+  font-weight: 700;
+  font-size: 15px;
 }
-.kn-fdi-reason::before {
-  content: '';
-  flex: 0 0 3px;
-  height: 14px;
-  border-radius: 3px;
-  background: #ff9495;
+.kn-fdi-title {
+  padding-bottom: 11px;
+  border-bottom: 1px solid #434952;
+}
+.kn-fdi-danger {
+  color: #ff958a;
+}
+.kn-fdi-card svg {
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.kn-fdi-list {
+  margin: 0 0 4px;
+  padding: 0;
+  list-style: none;
+  max-height: 215px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #717d89 transparent;
+}
+.kn-fdi-list li {
+  display: grid;
+  gap: 3px;
+  padding: 11px 0;
+  overflow-wrap: anywhere;
+}
+.kn-fdi-list li + li {
+  border-top: 1px solid #3c424b;
+}
+.kn-fdi-deck {
+  font-size: 12px;
+  color: #c1ccd8;
 }
 .kn-fdi-rail {
   --inset: 2px;
@@ -74,7 +85,7 @@ const OVERLAY_CSS = `
   --travel: 0px;
   --rail-radius: 8px;
   --rail-border: 1px;
-  --rail-navy: #171e2c;
+  --rail-base: #353c45;
   position: relative;
   display: grid;
   place-items: center;
@@ -83,7 +94,7 @@ const OVERLAY_CSS = `
   overflow: hidden;
   border: var(--rail-border) solid rgba(237, 242, 255, 0.18);
   border-radius: var(--rail-radius);
-  background: linear-gradient(90deg, rgba(246, 180, 83, 0.16), rgba(246, 180, 83, 0.36)), var(--rail-navy);
+  background: #596676;
   background-clip: padding-box;
   user-select: none;
   -webkit-user-select: none;
@@ -94,7 +105,7 @@ const OVERLAY_CSS = `
   z-index: -1;
   inset: 0 0 0 var(--travel);
   border-radius: calc(var(--rail-radius) - var(--rail-border));
-  background: var(--rail-navy);
+  background: var(--rail-base);
   box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.28);
   transition: left 180ms ease-out;
   pointer-events: none;
@@ -117,18 +128,18 @@ const OVERLAY_CSS = `
   width: var(--thumb-size);
   height: var(--thumb-size);
   padding: 0;
-  border: 1px solid rgba(255, 242, 205, 0.72);
+  border: 0;
   border-radius: 5px;
-  background: linear-gradient(#ffcf7c, #f2a844);
+  background: #eef3f7;
   box-shadow: 0 2px 8px rgba(2, 5, 10, 0.35);
-  color: #231708;
+  color: #222b36;
   cursor: grab;
   transform: translate(var(--travel), -50%);
   transition: transform 180ms ease-out;
   touch-action: none;
 }
 .kn-fdi-thumb:focus-visible {
-  outline: 2px solid #fff1cd;
+  outline: 2px solid #2563ae;
   outline-offset: -2px;
 }
 .kn-fdi-thumb:disabled {
@@ -346,7 +357,7 @@ function FdiOverlayApp() {
         left: `${area.left}px`,
         top: `${area.top}px`,
         width: `${area.width}px`,
-        minHeight: `${area.height}px`,
+        height: `${area.height}px`,
       }}
       onClick={(e) => {
         e.preventDefault();
@@ -360,15 +371,26 @@ function FdiOverlayApp() {
         style={{ transform: `scale(${area.scale})` }}
       >
         <div id="kn-fdi-title" className="kn-fdi-title">
+          <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 2 3 6v5q0 7 9 11 9-4 9-11V6Z M12 8v4m0 3v.2" />
+          </svg>
           {guardTitle}
         </div>
         <ul className="kn-fdi-list">
           {fdi.alerts.map((a) => (
-            <li key={a.deckId} className="kn-fdi-reason">
-              <span>
-                <strong>第{a.deckId}艦隊：</strong>
-                {a.reasons.join(' / ')}
-              </span>
+            <li key={a.deckId}>
+              <strong className="kn-fdi-deck">第{a.deckId}艦隊</strong>
+              {a.reasons.includes(HEAVY_DAMAGE_REASON) && (
+                <strong className="kn-fdi-danger">
+                  <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M12 3 22 21H2Z M12 10v4m0 3v.3" />
+                  </svg>
+                  {HEAVY_DAMAGE_REASON}
+                </strong>
+              )}
+              {a.reasons.map(reason => reason === HEAVY_DAMAGE_REASON ? null : (
+                <span key={reason}>{reason}</span>
+              ))}
             </li>
           ))}
         </ul>
